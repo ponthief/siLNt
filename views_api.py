@@ -6855,7 +6855,7 @@ async def api_tango_propose(
 ):
     """A invites B to mix at a chosen denomination."""
     from .helpers.payjoin_sp import validate_wire_inputs
-    from .helpers.tango import plan
+    from .helpers.tango import plan, proposal_shortfall
 
     uid = key_info.wallet.user
     wallet = await _pj_own_wallet(data.wallet_id, uid)
@@ -6916,6 +6916,12 @@ async def api_tango_propose(
         plan(mine, mine, data.denom_sats, data.fee_rate, data.pieces)
     except ValueError as e:
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(e))
+    # Room for a matcher who brings several coins: the fee grows with every
+    # input and both sides pay half, so a proposal with no headroom could only
+    # ever be matched by someone bringing a single coin.
+    short = proposal_shortfall(mine, data.denom_sats, data.fee_rate, data.pieces)
+    if short:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=short)
 
     # Does A want its change routed? Snapshotted now, at the moment the offer
     # is made, so the output set cannot move under a signature later.
@@ -7137,7 +7143,9 @@ async def api_tango_accept(
     request and must not change afterwards.
     """
     from .helpers.payjoin_sp import validate_spk, validate_wire_inputs
-    from .helpers.tango import is_expired, plan, require_turn
+    from .helpers.tango import (
+        is_expired, matcher_limit_line, max_matcher_coins, plan, require_turn,
+    )
 
     uid = key_info.wallet.user
     rnd = await get_tango_round(rid)
@@ -7189,6 +7197,15 @@ async def api_tango_accept(
             rnd.pieces or 1,
         )
     except ValueError as e:
+        # A matcher with plenty of coins is refused because of HOW MANY it
+        # brought, not how much: say that instead of a shortfall nobody has.
+        limit = max_matcher_coins(
+            _pj_payjoin_inputs(a_rows), rnd.denom_sats, rnd.fee_rate, rnd.pieces or 1
+        )
+        if len(rows) > limit:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST, detail=matcher_limit_line(limit)
+            )
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(e))
 
     # Does B want its change routed? Snapshotted here, as A's was at propose.

@@ -1592,3 +1592,56 @@ def test_no_push_calls_it_a_mix_or_says_who_signed():
     assert "mix" not in texts.lower(), texts
     assert "has signed" not in texts
     assert "matched your Tango proposal" in texts
+
+
+# ── a matcher with plenty of coins (2026-11-30) ──────────────────────────────
+
+
+def _many(k: int):
+    return [coin(0xC0 + i, 30_000, B_SECRET) for i in range(k)]
+
+
+def test_how_many_coins_a_matcher_may_bring_is_where_plan_starts_to_fail():
+    """Reported: 122,665 sats selected against a 35,750 round, "Required 36201,
+    they selected 36000". The proposer's one 36,000 coin has 250 sats over the
+    amount, both sides pay half of ONE fee, and the fee grows with every input,
+    so only the number of coins the matcher brings decides it."""
+    a = [coin(0xA0, 36_000, A_SECRET)]
+    lim = tango.max_matcher_coins(a, 35_750, 1)
+    assert 1 <= lim < tango.MATCHER_COIN_CAP
+
+    def works(k):
+        try:
+            tango.plan(a, _many(k), 35_750, 1)
+            return True
+        except ValueError:
+            return False
+
+    assert works(lim) and not works(lim + 1)
+
+
+def test_a_round_nobody_can_match_says_so():
+    a = [coin(0xA0, 36_000, A_SECRET)]
+    assert tango.max_matcher_coins(a, 35_750, 2) == 0
+    assert tango.matcher_limit_line(0) == "This Tango cannot be matched."
+    assert tango.matcher_limit_line(1) == "This Tango takes only 1 coin from you."
+    assert tango.matcher_limit_line(3) == "This Tango takes at most 3 coins from you."
+
+
+def test_a_proposal_must_leave_room_for_a_few_matcher_coins():
+    thin = [coin(0xA0, 36_000, A_SECRET)]
+    msg = tango.proposal_shortfall(thin, 35_750, 2)
+    assert msg and re.fullmatch(r"Required \d+ sats, selected 36000\.", msg)
+    roomy = [coin(0xA1, 60_000, A_SECRET)]
+    assert tango.proposal_shortfall(roomy, 35_750, 2) is None
+    assert tango.max_matcher_coins(roomy, 35_750, 2) >= tango.MATCHER_COIN_ROOM
+
+
+def test_propose_and_accept_use_them():
+    src = (ROOT / "views_api.py").read_text()
+    prop = src[src.index("async def api_tango_propose"):]
+    prop = prop[: prop.index("\n@silnt_api_router")]
+    assert "proposal_shortfall(" in prop
+    acc = src[src.index("async def api_tango_accept"):]
+    acc = acc[: acc.index("\n@silnt_api_router")]
+    assert "max_matcher_coins(" in acc and "matcher_limit_line(" in acc

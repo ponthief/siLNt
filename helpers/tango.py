@@ -339,6 +339,51 @@ def split_fee(fee: int) -> tuple[int, int]:
     return fee - half, half
 
 
+# How many coins a matcher may bring, and how many a proposal must leave room
+# for. Both sides pay an equal share of ONE fee and the fee grows with every
+# input, so a proposer funded by a single coin with 250 sats over the amount can
+# only be matched by someone bringing one coin (2026-11-30). Mirrored by
+# src/services/tango.ts::maxMatcherCoins / proposalShortfall.
+MATCHER_COIN_ROOM = 3
+MATCHER_COIN_CAP = 12
+
+
+def _a_share_with(n_a: int, k: int, pieces: int, fee_rate: float) -> int:
+    _, fee = estimate(n_a + k, 2 * pieces + 2, fee_rate)
+    return split_fee(fee)[0]
+
+
+def max_matcher_coins(
+    a_inputs: list[PayjoinInput], denom: int, fee_rate: float, pieces: int = 1
+) -> int:
+    """Most coins the matcher can bring before A's own coins stop covering A's
+    half of the fee. 0: nobody can match it."""
+    have = sum(i.amount for i in a_inputs)
+    best = 0
+    for k in range(1, MATCHER_COIN_CAP + 1):
+        if have < denom + _a_share_with(len(a_inputs), k, pieces or 1, fee_rate):
+            break
+        best = k
+    return best
+
+
+def matcher_limit_line(limit: int) -> str:
+    if limit <= 0:
+        return "This Tango cannot be matched."
+    if limit == 1:
+        return "This Tango takes only 1 coin from you."
+    return f"This Tango takes at most {limit} coins from you."
+
+
+def proposal_shortfall(
+    a_inputs: list[PayjoinInput], denom: int, fee_rate: float, pieces: int = 1
+) -> str | None:
+    """None when a proposal leaves room for MATCHER_COIN_ROOM matcher coins."""
+    have = sum(i.amount for i in a_inputs)
+    need = denom + _a_share_with(len(a_inputs), MATCHER_COIN_ROOM, pieces or 1, fee_rate)
+    return None if have >= need else f"Required {need} sats, selected {have}."
+
+
 def plan(
     a_inputs: list[PayjoinInput],
     b_inputs: list[PayjoinInput],
