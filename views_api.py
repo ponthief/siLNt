@@ -6925,6 +6925,7 @@ async def api_tango_propose(
     await _notify_tango(
         partner.id, "Tango offer", "Someone has sent you a Tango offer. Open WhiSPa to look."
     )
+    await _take_down_unfundable_offers(uid, wallet.network)
     return rnd.dict()
 
 
@@ -7258,6 +7259,7 @@ async def api_tango_accept(
     if rnd.offer_id:
         await _close_tango_offer(rnd.offer_id, keep_round=rid, reason=OFFER_TAKEN)
     await _cancel_unfundable_proposals(uid, rnd.network, keep_round=rid)
+    await _take_down_unfundable_offers(uid, rnd.network)
     return updated.dict()
 
 
@@ -7720,6 +7722,33 @@ async def _close_tango_offer(offer_id: str, *, keep_round: Optional[str], reason
     return cancelled
 
 
+async def _take_down_unfundable_offers(user_id: str, network: str) -> int:
+    """Take down this user's offers their free coins can no longer fund.
+
+    Coins go into a round when the user matches one (accept) or proposes one,
+    and an advert posted earlier may then promise what its maker no longer has:
+    it stays on the board, nobody can be answered, and whoever takes it waits for
+    nothing (reported 2026-11-29). Proposals still waiting on it are cancelled
+    with `out of coins`, as `_close_tango_offer` does for any offer that goes.
+    Never raises: the accept or propose it follows has already succeeded.
+    """
+    from .crud import get_spendable_coin_rows, list_user_tango_offers
+    from .helpers.tangooffers import OUT_OF_COINS, can_fund, sats_spendable
+
+    taken_down = 0
+    try:
+        rows = await get_spendable_coin_rows(user_id, network)
+        spendable = sats_spendable(rows, await get_reserved_tango_outpoints(user_id))
+        for o in await list_user_tango_offers(user_id, network, int(time.time())):
+            if can_fund(spendable, int(o["denom_sats"])):
+                continue
+            await _close_tango_offer(o["id"], keep_round=None, reason=OUT_OF_COINS)
+            taken_down += 1
+    except Exception as e:
+        logger.warning(f"tango board: could not take down unfundable offers for {user_id}: {e}")
+    return taken_down
+
+
 @silnt_api_router.get("/api/v1/tango/offers")
 async def api_tango_offers(
     network: str,
@@ -7857,6 +7886,14 @@ async def api_tango_offer_post(
             detail=f"You can have {board.MAX_OPEN_OFFERS} offers up at a time. "
                    f"Withdraw one first.",
         )
+    # Asked BEFORE the duplicate check: an offer the maker can no longer fund is
+    # taken down, so a refusal that said "you already have that offer" was
+    # answering the wrong question (2026-11-29).
+    if not await _tango_maker_can_fund(uid, wallet.network, data.denom_sats):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="No available coins for new offer.",
+        )
     if any(
         int(o["denom_sats"]) == data.denom_sats and int(o["pieces"] or 1) == data.pieces
         for o in mine
@@ -7878,13 +7915,6 @@ async def api_tango_offer_post(
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
             detail="That wallet already has as many offers up as it can.",
-        )
-    # An advert nobody could honour is noise on a page other people read.
-    if not await _tango_maker_can_fund(uid, wallet.network, data.denom_sats):
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail="Your spendable coins do not cover that amount. They must "
-                   "be confirmed, unfrozen and not already in a Tango.",
         )
     acct = await get_account(uid)
     offer = await create_tango_offer(

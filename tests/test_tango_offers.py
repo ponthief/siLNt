@@ -703,3 +703,86 @@ def test_the_listing_says_what_this_user_could_afford():
     # And it is the same test the propose and post paths use.
     assert board.can_fund(12_000, 60_000) is False
     assert board.can_fund(62_000, 60_000) is True
+
+
+# ── an offer its maker can no longer fund comes down (2026-11-29) ───────────
+
+
+def _take_down_fn(spendable_rows, reserved, offers, closed):
+    """The real function, with its imports replaced by fakes in its namespace."""
+    src = _fn(VIEWS, "_take_down_unfundable_offers")
+    src = re.sub(r"^\s+from \.\S+ import [^\n]*\n", "", src, flags=re.M)
+    src = "async " + src if not src.startswith("async ") else src
+
+    async def get_spendable_coin_rows(uid, network):
+        return spendable_rows
+
+    async def get_reserved_tango_outpoints(uid):
+        return reserved
+
+    async def list_user_tango_offers(uid, network, now):
+        return offers
+
+    async def _close_tango_offer(oid, *, keep_round, reason):
+        closed.append((oid, keep_round, reason))
+        return 0
+
+    ns = {
+        "time": time, "logger": types.SimpleNamespace(warning=lambda *a, **k: None),
+        "get_spendable_coin_rows": get_spendable_coin_rows,
+        "get_reserved_tango_outpoints": get_reserved_tango_outpoints,
+        "list_user_tango_offers": list_user_tango_offers,
+        "_close_tango_offer": _close_tango_offer,
+        "OUT_OF_COINS": board.OUT_OF_COINS, "can_fund": board.can_fund,
+        "sats_spendable": board.sats_spendable,
+    }
+    exec(src, ns)
+    return ns["_take_down_unfundable_offers"]
+
+
+def _coin(n, amount):
+    return {"txid": f"{n:064x}", "vout": 0, "amount": amount}
+
+
+def test_an_offer_the_maker_can_no_longer_fund_is_taken_down():
+    # 300k in the wallet, 250k of it now in a round: the 120k offer that was
+    # honest when posted is not any more, and the 60k one still is.
+    closed = []
+    offers = [{"id": "big", "denom_sats": 120_000}, {"id": "small", "denom_sats": 60_000}]
+    rows = [_coin(1, 250_000), _coin(2, 70_000)]
+    reserved = {tango_key for tango_key in [
+        sys.modules[f"{PKG}.helpers.tango"].outpoint_key(f"{1:064x}", 0)]}
+    fn = _take_down_fn(rows, reserved, offers, closed)
+    assert run(fn("u1", "mainnet")) == 1
+    assert closed == [("big", None, "out of coins")]
+
+
+def test_nothing_is_taken_down_while_the_maker_can_still_fund_it():
+    closed = []
+    offers = [{"id": "a", "denom_sats": 60_000}]
+    fn = _take_down_fn([_coin(1, 500_000)], set(), offers, closed)
+    assert run(fn("u1", "mainnet")) == 0 and closed == []
+
+
+def test_a_failure_while_taking_offers_down_never_undoes_the_accept():
+    async def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    fn = _take_down_fn([], set(), [], [])
+    fn.__globals__["get_spendable_coin_rows"] = boom
+    assert run(fn("u1", "mainnet")) == 0
+
+
+def test_the_calls_sit_after_accept_and_after_propose():
+    assert "_take_down_unfundable_offers(uid, rnd.network)" in _fn(VIEWS, "api_tango_accept")
+    prop = _fn(VIEWS, "api_tango_propose")
+    assert "_take_down_unfundable_offers(uid, wallet.network)" in prop
+    # After the round exists: it is the new round's coins that are now spoken for.
+    assert prop.index("create_tango_round(") < prop.index("_take_down_unfundable_offers(")
+
+
+def test_posting_without_coins_says_so_before_it_says_duplicate():
+    body = _fn(VIEWS, "api_tango_offer_post")
+    assert "No available coins for new offer." in body
+    assert "do not cover that amount" not in body
+    assert body.index("_tango_maker_can_fund") < body.index("You already have that offer up.")
