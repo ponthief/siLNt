@@ -1591,4 +1591,4 @@ def test_no_push_calls_it_a_mix_or_says_who_signed():
     texts = " ".join(" ".join(re.findall(r'"([^"]*)"', c)) for c in calls)
     assert "mix" not in texts.lower(), texts
     assert "has signed" not in texts
-    assert "matched your Tango offer" in texts
+    assert "matched your Tango proposal" in texts

@@ -427,8 +427,7 @@ def plan(
         if change < 0:
             raise ValueError(
                 f"{label} coins total {total} sats, which does not cover "
-                f"{denom} plus a {fee_share} sat share of the fee. Pick more, "
-                f"or agree a smaller amount."
+                f"{denom} plus a {fee_share} sat share of the fee."
             )
 
     # Now drop the changes that are not worth creating and reprice. Iterated
@@ -444,8 +443,7 @@ def plan(
         new_b = b_in - denom - b_fee
         if new_a < 0 or new_b < 0:
             raise ValueError(
-                "The fee moved above what one side's coins can cover. Pick "
-                "more coins, or agree a smaller amount."
+                "The fee moved above what one side's coins can cover."
             )
         a_change, b_change = new_a, new_b
 

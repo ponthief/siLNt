@@ -2394,6 +2394,19 @@ async def api_set_utxo_frozen(
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="UTXO not found at that vout.")
 
     if data.frozen:
+        # A coin a live Tango holds is not the user's to freeze: the round has
+        # it, and freezing it would take it out of the spendable set that the
+        # round's own checks read, which strands the other side (2026-11-29).
+        # Unfreezing is never refused.
+        from .helpers.tango import outpoint_key
+
+        if outpoint_key(txid, vout) in await get_reserved_tango_outpoints(
+            key_info.wallet.user
+        ):
+            raise HTTPException(
+                status_code=HTTPStatus.CONFLICT,
+                detail="That coin is in a Tango. Cancel the Tango to free it.",
+            )
         await set_utxo_freeze_manual(txid, vout)
     else:
         await clear_utxo_freeze_manual(txid, vout)
@@ -4258,7 +4271,7 @@ async def api_payjoin_contact_approve(
     await _notify_tango(
         c.requester_user_id,
         "Tango",
-        "Your connection request was accepted. You can send a Tango offer now.",
+        "Your connection request was accepted. You can send a Tango proposal now.",
     )
     return {"status": "ACCEPTED"}
 
@@ -6871,7 +6884,7 @@ async def api_tango_propose(
         if pause:
             raise HTTPException(
                 status_code=HTTPStatus.TOO_MANY_REQUESTS,
-                detail=f"Taking offers is paused. You can take again in "
+                detail=f"Taking proposals is paused. You can take again in "
                        f"{_hours_minutes(pause)}.",
             )
         # A proposal that answers a board offer. The ONE hole in the connection
@@ -6931,7 +6944,7 @@ async def api_tango_propose(
         offer_id=offer["id"] if offer else None,
     )
     await _notify_tango(
-        partner.id, "Tango offer", "Someone has sent you a Tango offer. Open WhiSPa to look."
+        partner.id, "Tango proposal", "Someone has sent you a Tango proposal. Open WhiSPa to look."
     )
     await _take_down_unfundable_offers(uid, wallet.network)
     return rnd.dict()
@@ -7264,7 +7277,7 @@ async def api_tango_accept(
     )
     await _notify_tango(
         rnd.a_user_id, "Tango matched",
-        "The other side matched your Tango offer. Open WhiSPa to approve it.",
+        "The other side matched your Tango proposal. Open WhiSPa to approve it.",
     )
     if rnd.offer_id:
         await _close_tango_offer(rnd.offer_id, keep_round=rid, reason=OFFER_TAKEN)
@@ -7510,7 +7523,7 @@ from .helpers.tangooffers import (  # noqa: E402
 _board_list_limit = _BoardRateLimiter(limit=60, window_seconds=60)
 _board_post_limit = _BoardRateLimiter(limit=10, window_seconds=3600)
 
-_OFFER_GONE = "That offer is gone."
+_OFFER_GONE = "That proposal is gone."
 
 
 def _hours_minutes(seconds: int) -> str:
@@ -7611,7 +7624,7 @@ async def _tango_check_board_proposal(
     ):
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
-            detail="That is not what the offer says: the amount and the coin "
+            detail="That is not what the proposal says: the amount and the coin "
                    "split have to match it.",
         )
     waiting_here = await list_proposed_rounds_for_offer(offer["id"])
@@ -7620,13 +7633,13 @@ async def _tango_check_board_proposal(
     if any(r.a_user_id == uid for r in waiting_here):
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail="You already proposed to this offer. It is under Rounds "
+            detail="You already responded to this proposal. It is under Rounds "
                    "until they answer.",
         )
     if len(waiting_here) >= MAX_PROPOSALS_PER_OFFER:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail="That offer already has proposals waiting. Try again later.",
+            detail="That proposal already has responses waiting. Try again later.",
         )
     if await count_board_proposals_by_taker(uid) >= MAX_BOARD_PROPOSALS_PER_TAKER:
         raise HTTPException(
@@ -7640,7 +7653,7 @@ async def _tango_check_board_proposal(
     if float(data.fee_rate) > cap:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
-            detail=f"That fee rate is too high for a board offer. The most "
+            detail=f"That fee rate is too high for a board proposal. The most "
                    f"allowed now is {cap:g} sat/vB.",
         )
     if not await _tango_maker_can_fund(maker_id, offer["network"], int(offer["denom_sats"])):
@@ -7738,7 +7751,7 @@ async def _close_tango_offer(offer_id: str, *, keep_round: Optional[str], reason
             cancelled += 1
             await _notify_tango(
                 other.a_user_id, "Tango cancelled",
-                "A Tango offer you answered is no longer available. Your coins are free again.",
+                "A Tango proposal you answered is no longer available. Your coins are free again.",
             )
         except Exception as e:
             logger.warning(f"tango board: could not cancel {other.id}: {e}")
@@ -7887,7 +7900,7 @@ async def api_tango_offer_post(
     if not _board_post_limit.allow(uid):
         raise HTTPException(
             status_code=HTTPStatus.TOO_MANY_REQUESTS,
-            detail="You have posted a lot of offers. Try again later.",
+            detail="You have made a lot of proposals. Try again later.",
         )
     try:
         board.validate_offer(data.denom_sats, data.pieces, data.visibility)
@@ -7901,8 +7914,8 @@ async def api_tango_offer_post(
 
         raise HTTPException(
             status_code=HTTPStatus.TOO_MANY_REQUESTS,
-            detail=f"{STRIKE_LIMIT} proposals to your offers went unanswered in "
-                   f"a day, so posting is paused. You can post again in "
+            detail=f"{STRIKE_LIMIT} responses to your proposals went unanswered in "
+                   f"a day, so proposing is paused. You can propose again in "
                    f"{_hours_minutes(int(refusal.split(':')[1]))}.",
         )
     if refusal:
@@ -7911,7 +7924,7 @@ async def api_tango_offer_post(
     if len(mine) >= board.MAX_OPEN_OFFERS:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail=f"You can have {board.MAX_OPEN_OFFERS} offers up at a time. "
+            detail=f"You can have {board.MAX_OPEN_OFFERS} proposals up at a time. "
                    f"Withdraw one first.",
         )
     # Asked BEFORE the duplicate check: an offer the maker can no longer fund is
@@ -7920,7 +7933,7 @@ async def api_tango_offer_post(
     if not await _tango_maker_can_fund(uid, wallet.network, data.denom_sats):
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
-            detail="No available coins for new offer.",
+            detail="No available coins for new proposal.",
         )
     if any(
         int(o["denom_sats"]) == data.denom_sats and int(o["pieces"] or 1) == data.pieces
@@ -7928,7 +7941,7 @@ async def api_tango_offer_post(
     ):
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail="You already have that offer up.",
+            detail="You already have that proposal up.",
         )
     # Counted on the wallet's address across ALL accounts: the same seed in
     # several accounts passes the funding check in each.
@@ -7942,7 +7955,7 @@ async def api_tango_offer_post(
     ):
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
-            detail="That wallet already has as many offers up as it can.",
+            detail="That wallet already has as many proposals up as it can.",
         )
     acct = await get_account(uid)
     offer = await create_tango_offer(
@@ -7997,8 +8010,8 @@ async def _strike_board_maker(user_id: str, network: str, now: int) -> None:
     if len(times) >= STRIKE_LIMIT and suspended_for(times, now):
         await delete_tango_offers_for_user_network(user_id, network)
         await _notify_tango(
-            user_id, "Tango offers taken down",
-            "Several proposals to your offers went unanswered, so they were taken down.",
+            user_id, "Tango proposals taken down",
+            "Several responses to your proposals went unanswered, so they were taken down.",
         )
 
 
@@ -8036,7 +8049,7 @@ async def _board_refusal(user_id: str, network: str, now: int) -> Optional[str]:
     if not cfg.tango_board_enabled:
         return "The board is switched off right now."
     if await is_banned_from_board(user_id):
-        return "Posting offers is switched off for this account."
+        return "Proposing is switched off for this account."
     wait = suspended_for(
         await list_board_strikes(user_id, network, now - STRIKE_WINDOW_SECONDS), now
     )

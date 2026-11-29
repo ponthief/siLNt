@@ -649,7 +649,7 @@ def test_the_listing_fills_in_that_state_from_one_query():
 def test_one_person_cannot_hold_two_of_an_offers_places():
     body = _fn(VIEWS, "_tango_check_board_proposal")
     assert "any(r.a_user_id == uid for r in waiting_here)" in body
-    assert "You already proposed to this offer" in body
+    assert "You already responded to this proposal" in body
     # Checked BEFORE the cap, or a full offer would tell you it was full when the
     # truth is that one of the places is yours.
     assert body.index("any(r.a_user_id == uid") < body.index("MAX_PROPOSALS_PER_OFFER:")
@@ -792,9 +792,9 @@ def test_the_calls_sit_after_accept_and_after_propose():
 
 def test_posting_without_coins_says_so_before_it_says_duplicate():
     body = _fn(VIEWS, "api_tango_offer_post")
-    assert "No available coins for new offer." in body
+    assert "No available coins for new proposal." in body
     assert "do not cover that amount" not in body
-    assert body.index("_tango_maker_can_fund") < body.index("You already have that offer up.")
+    assert body.index("_tango_maker_can_fund") < body.index("You already have that proposal up.")
 
 
 # ── a taker who backs out after the maker matched (2026-11-29) ───────────────
@@ -851,7 +851,7 @@ def test_a_paused_taker_cannot_take_and_is_told_how_long():
     # Only a BOARD proposal: connections still propose to each other freely.
     assert prop.index("if data.offer_id:") < prop.index("_taker_pause(")
     assert prop.index("_taker_pause(") < prop.index("_tango_check_board_proposal(")
-    assert "Taking offers is paused." in prop
+    assert "Taking proposals is paused." in prop
     assert '"take_suspended_for": await _taker_pause(uid, net, now)' in _fn(VIEWS, "api_tango_offers")
     # The same limit and window as the maker's, by the same arithmetic.
     pause = _fn(VIEWS, "_taker_pause")
@@ -862,3 +862,32 @@ def test_the_taker_strike_table_exists_and_goes_with_the_account():
     body = MIG[MIG.index("async def m049_tango_taker_strikes"):]
     assert "silnt.tango_taker_strikes" in body
     assert "DELETE FROM silnt.tango_taker_strikes WHERE user_id = :uid" in CRUD
+
+
+# ── a coin in a Tango cannot be frozen (2026-11-29) ──────────────────────────
+
+
+def test_a_coin_a_live_round_holds_cannot_be_frozen():
+    body = _fn(VIEWS, "api_set_utxo_frozen")
+    # Refused only when freezing, and only for the caller's own reserved set.
+    freeze_branch = body[body.index("if data.frozen:"):body.index("else:")]
+    assert "get_reserved_tango_outpoints(" in freeze_branch
+    assert "outpoint_key(txid, vout)" in freeze_branch
+    assert "That coin is in a Tango." in freeze_branch
+    assert "HTTPStatus.CONFLICT" in freeze_branch
+    # The refusal sits BEFORE the write, and unfreezing is never refused.
+    assert freeze_branch.index("That coin is in a Tango.") < freeze_branch.index("set_utxo_freeze_manual")
+    assert "clear_utxo_freeze_manual" in body[body.index("else:"):]
+    assert "That coin" not in body[body.index("else:"):]
+
+
+def test_plan_says_what_is_required_and_has_no_smaller_amount_to_offer():
+    # Reported 2026-11-29: the message told people to "agree a smaller amount",
+    # which a proposal does not allow.
+    for src in (
+        (ROOT / "helpers" / "tango.py").read_text(),
+        (ROOT.parent / "thrilla" / "src" / "services" / "tango.ts").read_text()
+        if (ROOT.parent / "thrilla" / "src" / "services" / "tango.ts").exists() else "",
+    ):
+        assert "smaller amount" not in src
+        assert "Pick more" not in src
