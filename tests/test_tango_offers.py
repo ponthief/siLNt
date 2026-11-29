@@ -469,23 +469,61 @@ def test_a_board_proposal_gets_two_hours_and_an_answered_one_gets_a_step_window(
 
 
 def test_suspension_arithmetic():
+    """Three strikes in the window ban the user for BAN_SECONDS from the LATEST
+    one (2026-12-01); it used to be a pause until the oldest aged out."""
     now = 1_000_000
-    day = board.STRIKE_WINDOW_SECONDS
+    window, ban = board.STRIKE_WINDOW_SECONDS, board.BAN_SECONDS
+    assert ban == 7 * 24 * 3600 and board.STRIKE_LIMIT == 3
     # Under the limit: free.
     assert board.suspended_for([], now) == 0
     assert board.suspended_for([now - 10, now - 20], now) == 0
-    # At the limit: wait until the OLDEST of the three has aged out.
+    # At the limit: seven days from the latest strike.
     three = [now - 3600, now - 1800, now - 60]
-    assert board.suspended_for(three, now) == (now - 3600) + day - now
+    assert board.suspended_for(three, now) == (now - 60) + ban - now
     # Strikes outside the window do not count at all.
-    old = [now - day - 5, now - day - 50, now - 60]
+    old = [now - window - 5, now - window - 50, now - 60]
     assert board.suspended_for(old, now) == 0
-    # More than the limit: enough must age out to leave LIMIT - 1, so with four
-    # strikes it is the second-oldest that sets the wait.
-    four = [now - 7000, now - 3600, now - 1800, now - 60]
-    assert board.suspended_for(four, now) == (now - 3600) + day - now
-    # And never negative.
-    assert board.suspended_for(three, now + 10 * day) == 0
+    # A strike that lands during a ban pushes it out rather than being free.
+    four = three + [now - 10]
+    assert board.suspended_for(four, now) == (now - 10) + ban - now
+    # The ban ends, and never goes negative; the strikes are still there, so one
+    # more is another ban.
+    later = now + ban + 100
+    assert board.suspended_for(three, later) == 0
+    assert board.suspended_for(three + [later - 5], later) == (later - 5) + ban - later
+
+
+def test_a_held_up_step_is_a_strike_for_whoever_held_it_up():
+    sweep = _fn(VIEWS, "run_tango_sweep")
+    # PROPOSED: the maker's move. ACCEPTED: the taker's. A_SIGNED: the maker's.
+    assert 'rnd.status == "A_SIGNED"' in sweep
+    assert "_strike_board_maker(rnd.b_user_id, rnd.network, now)" in sweep
+    assert sweep.count("_strike_board_maker(") == 2
+    assert "_strike_board_taker(rnd.a_user_id, rnd.network, now)" in sweep
+
+
+def test_both_ledgers_are_one_ban():
+    ban = _fn(VIEWS, "_board_ban")
+    assert "list_board_strikes(" in ban and "list_taker_strikes(" in ban
+    assert "suspended_for(" in ban and "STRIKE_WINDOW_SECONDS" in ban
+    # Posting and taking both read it.
+    assert "_board_ban(" in _fn(VIEWS, "_board_refusal")
+    assert "_board_ban(" in _fn(VIEWS, "_taker_pause")
+
+
+def test_the_listing_hands_the_clients_the_numbers_for_the_warning():
+    body = _fn(VIEWS, "api_tango_offers")
+    for key in ("strike_limit", "ban_seconds", "step_seconds"):
+        assert f'"{key}"' in body, key
+
+
+def test_the_confirm_asks_the_server_which_proposals_would_come_down():
+    body = _fn(VIEWS, "api_tango_proposals_at_risk")
+    assert "can_fund(" in body and "withdrawn_proposals" in body
+    # The same sum as the act it warns about.
+    assert "sats_spendable(" in body and "sats_spendable(" in _fn(VIEWS, "_take_down_unfundable_offers")
+    # It reads and reserves nothing.
+    assert "_close_tango_offer" not in body
 
 
 def test_strikes_are_counted_per_user_and_network_and_age_out():
@@ -549,8 +587,10 @@ def test_the_sweep_strikes_only_a_proposal_that_ran_out_unanswered():
 
 def test_enough_strikes_take_the_makers_offers_down():
     body = _fn(VIEWS, "_strike_board_maker")
-    assert "record_board_strike" in body and "STRIKE_LIMIT" in body
-    assert "delete_tango_offers_for_user_network(user_id, network)" in body
+    assert "record_board_strike" in body and "_after_strike(" in body
+    after = _fn(VIEWS, "_after_strike")
+    assert "_board_ban(" in after
+    assert "delete_tango_offers_for_user_network(user_id, network)" in after
 
 
 def test_posting_refuses_a_switched_off_board_a_ban_a_suspension_and_a_crowded_address():
@@ -563,7 +603,7 @@ def test_posting_refuses_a_switched_off_board_a_ban_a_suspension_and_a_crowded_a
     ):
         assert needle in post, needle
     refusal = _fn(VIEWS, "_board_refusal")
-    for needle in ("tango_board_enabled", "is_banned_from_board(user_id)", "suspended_for("):
+    for needle in ("tango_board_enabled", "is_banned_from_board(user_id)", "_board_ban("):
         assert needle in refusal, needle
 
 
@@ -851,11 +891,10 @@ def test_a_paused_taker_cannot_take_and_is_told_how_long():
     # Only a BOARD proposal: connections still propose to each other freely.
     assert prop.index("if data.offer_id:") < prop.index("_taker_pause(")
     assert prop.index("_taker_pause(") < prop.index("_tango_check_board_proposal(")
-    assert "Taking proposals is paused." in prop
+    assert "_banned_line(pause)" in prop
     assert '"take_suspended_for": await _taker_pause(uid, net, now)' in _fn(VIEWS, "api_tango_offers")
     # The same limit and window as the maker's, by the same arithmetic.
-    pause = _fn(VIEWS, "_taker_pause")
-    assert "suspended_for(" in pause and "STRIKE_WINDOW_SECONDS" in pause
+    assert "_board_ban(" in _fn(VIEWS, "_taker_pause")
 
 
 def test_the_taker_strike_table_exists_and_goes_with_the_account():

@@ -79,16 +79,21 @@ ANSWER_WINDOW_SECONDS = 2 * 60 * 60
 # An ordinary (non-board) round keeps its day.
 STEP_WINDOW_SECONDS = 2 * 60 * 60
 
-# A proposal that expires unanswered is a strike against the maker. This many in
-# the window and they cannot post, and what they have up comes down. Answering
-# is what clears the record: declining counts, because declining is an answer.
+# HOLDING UP A STEP IS A STRIKE, for whoever's move it was (2026-12-01). On a board
+# round that is the maker letting a proposal run out unanswered, the taker letting
+# their approval run out (or cancelling after the maker matched), and the maker
+# letting the last step run out. Declining is an answer and is never a strike, and
+# cancelling before the maker matched is free, as is cancelling once the taker has
+# approved (the way out of a maker who has stopped answering).
+#
+# STRIKE_LIMIT strikes inside STRIKE_WINDOW_SECONDS ban the user from the board, to
+# post AND to take, for BAN_SECONDS from the latest strike. They are counted as one
+# set: the maker's and the taker's tables are two records and one ledger. The
+# window is how long a strike counts, so the ban is not a cliff: a user who is
+# back after seven days still has their strikes, and one more is another ban.
 STRIKE_LIMIT = 3
-STRIKE_WINDOW_SECONDS = 24 * 60 * 60
-# The TAKER's strikes use the same limit and window, in their own table. A strike
-# is a board round abandoned in the taker's own turn after the maker matched:
-# cancelled by the taker, or left to run out. Cancelling BEFORE the maker matches
-# is free, and so is cancelling once the taker has approved (that is the way out
-# of a maker who has stopped answering).
+STRIKE_WINDOW_SECONDS = 30 * 24 * 60 * 60
+BAN_SECONDS = 7 * 24 * 60 * 60
 
 # Offers that one wallet's SP address may have up across ALL accounts. The same
 # seed imported into several accounts passes the funding check in every one of
@@ -179,20 +184,19 @@ def sats_spendable(rows: list, reserved: set) -> int:
 
 
 def suspended_for(strike_times: list, now: int) -> int:
-    """Seconds until this maker may post again; 0 if they may now.
+    """Seconds this user is banned from the board for; 0 if they are not.
 
-    `strike_times` are when their unanswered proposals expired. Only those inside
-    the window count, and they may post again as soon as enough of them have aged
-    out to leave fewer than STRIKE_LIMIT.
+    `strike_times` are when they held a step up, makers' and takers' together.
+    Only those inside the window count; with STRIKE_LIMIT of them the ban runs
+    BAN_SECONDS from the LATEST, so a strike that lands while they are banned
+    (a round that was already running) pushes it out rather than being free.
     """
     inside = sorted(
         int(t) for t in strike_times if int(t) > int(now) - STRIKE_WINDOW_SECONDS
     )
     if len(inside) < STRIKE_LIMIT:
         return 0
-    # The strike that has to age out to leave STRIKE_LIMIT - 1.
-    must_expire = inside[len(inside) - STRIKE_LIMIT]
-    return max(0, must_expire + STRIKE_WINDOW_SECONDS - int(now))
+    return max(0, inside[-1] + BAN_SECONDS - int(now))
 
 
 def can_fund(spendable: int, denom_sats: int) -> bool:

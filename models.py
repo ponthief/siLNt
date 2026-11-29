@@ -870,6 +870,13 @@ class CancelTangoData(BaseModel):
     note: Optional[str] = None
 
 
+class ProposalsAtRiskData(BaseModel):
+    """What the confirm in front of Send and Match asks the server."""
+    wallet_id: str
+    # Outpoints the caller is about to put into a round.
+    inputs: list[dict]
+
+
 class ProposeTangoData(BaseModel):
     """A invites B to mix. A cannot derive anything yet: half the input set
     does not exist until B accepts."""

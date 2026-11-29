@@ -287,6 +287,7 @@ from .crud import (
 )
 
 from .models import (
+    ProposalsAtRiskData,
     BackendConfig,
     CreateWallet,
     WalletAccount,
@@ -6884,8 +6885,7 @@ async def api_tango_propose(
         if pause:
             raise HTTPException(
                 status_code=HTTPStatus.TOO_MANY_REQUESTS,
-                detail=f"Taking proposals is paused. You can take again in "
-                       f"{_hours_minutes(pause)}.",
+                detail=_banned_line(pause),
             )
         # A proposal that answers a board offer. The ONE hole in the connection
         # rule, and only for a round that matches a live offer exactly: without
@@ -7552,6 +7552,13 @@ def _hours_minutes(seconds: int) -> str:
     return f"{h}h {m:02d}m" if h else f"{m}m"
 
 
+def _banned_line(seconds: int) -> str:
+    """The one sentence for a user the board has banned, for posting and taking."""
+    d, rest = divmod(max(0, int(seconds)), 24 * 60 * 60)
+    span = f"{d}d {_hours_minutes(rest)}" if d else _hours_minutes(rest)
+    return f"You are banned from the board for holding up Tango steps. You can come back in {span}."
+
+
 def _offer_view(
     o: dict, now: int, *, mine: bool, waiting: int = 0, proposed_by_me: bool = False
 ) -> dict:
@@ -7807,6 +7814,46 @@ async def _take_down_unfundable_offers(user_id: str, network: str) -> int:
     return taken_down
 
 
+@silnt_api_router.post("/api/v1/tango/proposals-at-risk")
+async def api_tango_proposals_at_risk(
+    data: ProposalsAtRiskData,
+    key_info: WalletTypeInfo = Depends(require_trusted_device),
+):
+    """How many of the caller's own board proposals would come down if these
+    coins went into a round: the question the confirm in front of Send and Match
+    asks. The same `can_fund` over the same free coins as
+    `_take_down_unfundable_offers`, which is what actually does it afterwards, so
+    the warning and the act cannot disagree about which proposals are meant.
+    Reads only; nothing is reserved."""
+    from .crud import get_spendable_coin_rows, list_user_tango_offers
+    from .helpers.tango import outpoint_key
+    from .helpers.tangooffers import can_fund, sats_spendable
+
+    uid = key_info.wallet.user
+    if not _board_list_limit.allow(uid):
+        raise HTTPException(
+            status_code=HTTPStatus.TOO_MANY_REQUESTS, detail="Slow down a little."
+        )
+    wallet = await _pj_own_wallet(data.wallet_id, uid)
+    going = set()
+    for i in data.inputs[:200]:
+        try:
+            going.add(outpoint_key(str(i["txid"]).lower(), int(i["vout"])))
+        except Exception:
+            continue
+    now = int(time.time())
+    rows = [
+        r for r in await get_spendable_coin_rows(uid, wallet.network)
+        if outpoint_key(r["txid"], r["vout"]) not in going
+    ]
+    spendable = sats_spendable(rows, await get_reserved_tango_outpoints(uid))
+    withdrawn = 0
+    for o in await list_user_tango_offers(uid, wallet.network, now):
+        if not can_fund(spendable, int(o["denom_sats"])):
+            withdrawn += 1
+    return {"withdrawn_proposals": withdrawn}
+
+
 @silnt_api_router.get("/api/v1/tango/offers")
 async def api_tango_offers(
     network: str,
@@ -7891,6 +7938,10 @@ async def api_tango_offers(
         "can_post": refusal is None,
         "answer_seconds": board.ANSWER_WINDOW_SECONDS,
         "step_seconds": board.STEP_WINDOW_SECONDS,
+        # What a held-up step costs, for the warning the clients show. Numbers
+        # here and never written into an app: the server is what enforces them.
+        "strike_limit": board.STRIKE_LIMIT,
+        "ban_seconds": board.BAN_SECONDS,
         "offers": others if enabled else [],
         "mine": mine,
         "denominations": list(board.DENOMINATIONS),
@@ -7931,13 +7982,9 @@ async def api_tango_offer_post(
     now = int(time.time())
     refusal = await _board_refusal(uid, wallet.network, now)
     if refusal and refusal.startswith("suspended:"):
-        from .helpers.tangooffers import STRIKE_LIMIT
-
         raise HTTPException(
             status_code=HTTPStatus.TOO_MANY_REQUESTS,
-            detail=f"{STRIKE_LIMIT} responses to your proposals went unanswered in "
-                   f"a day, so proposing is paused. You can propose again in "
-                   f"{_hours_minutes(int(refusal.split(':')[1]))}.",
+            detail=_banned_line(int(refusal.split(":")[1])),
         )
     if refusal:
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=refusal)
@@ -8019,21 +8066,10 @@ async def _strike_board_maker(user_id: str, network: str, now: int) -> None:
     post until the oldest has aged out. Declining is an answer and never lands
     here: only the clock does.
     """
-    from .crud import (
-        delete_tango_offers_for_user_network,
-        list_board_strikes,
-        record_board_strike,
-    )
-    from .helpers.tangooffers import STRIKE_LIMIT, STRIKE_WINDOW_SECONDS, suspended_for
+    from .crud import record_board_strike
 
     await record_board_strike(user_id, network, now)
-    times = await list_board_strikes(user_id, network, now - STRIKE_WINDOW_SECONDS)
-    if len(times) >= STRIKE_LIMIT and suspended_for(times, now):
-        await delete_tango_offers_for_user_network(user_id, network)
-        await _notify_tango(
-            user_id, "Tango proposals taken down",
-            "Several responses to your proposals went unanswered, so they were taken down.",
-        )
+    await _after_strike(user_id, network, now)
 
 
 async def _strike_board_taker(user_id: str, network: str, now: int) -> None:
@@ -8049,16 +8085,54 @@ async def _strike_board_taker(user_id: str, network: str, now: int) -> None:
         await record_taker_strike(user_id, network, now)
     except Exception as e:
         logger.warning(f"tango board: could not record a taker strike for {user_id}: {e}")
+        return
+    await _after_strike(user_id, network, now)
+
+
+async def _board_ban(user_id: str, network: str, now: int) -> int:
+    """Seconds this user is banned from the board for, 0 if they are not.
+
+    One ledger for both seats: a maker's unanswered proposals and a taker's
+    abandoned rounds are separate rows and the same strikes.
+    """
+    from .crud import list_board_strikes, list_taker_strikes
+    from .helpers.tangooffers import STRIKE_WINDOW_SECONDS, suspended_for
+
+    since = now - STRIKE_WINDOW_SECONDS
+    return suspended_for(
+        list(await list_board_strikes(user_id, network, since))
+        + list(await list_taker_strikes(user_id, network, since)),
+        now,
+    )
 
 
 async def _taker_pause(user_id: str, network: str, now: int) -> int:
     """Seconds until this user may take an offer again, 0 if they may now."""
-    from .crud import list_taker_strikes
-    from .helpers.tangooffers import STRIKE_WINDOW_SECONDS, suspended_for
+    return await _board_ban(user_id, network, now)
 
-    return suspended_for(
-        await list_taker_strikes(user_id, network, now - STRIKE_WINDOW_SECONDS), now
-    )
+
+async def _after_strike(user_id: str, network: str, now: int) -> None:
+    """Say what a strike cost, and act on the one that reaches the limit.
+
+    Never raises: it follows a strike that has already been written.
+    """
+    from .crud import delete_tango_offers_for_user_network
+    try:
+        if await _board_ban(user_id, network, now):
+            await delete_tango_offers_for_user_network(user_id, network)
+            await _notify_tango(
+                user_id, "Banned from the Tango board",
+                "You held up Tango steps too often, so you are banned from the board. "
+                "Open WhiSPa to see for how long.",
+            )
+        else:
+            await _notify_tango(
+                user_id, "Tango strike",
+                "Holding up a Tango step is a strike. Enough of them ban you from "
+                "the board. Open WhiSPa to see where you stand.",
+            )
+    except Exception as e:
+        logger.warning(f"tango board: could not act on a strike for {user_id}: {e}")
 
 
 async def _board_refusal(user_id: str, network: str, now: int) -> Optional[str]:
@@ -8071,9 +8145,7 @@ async def _board_refusal(user_id: str, network: str, now: int) -> Optional[str]:
         return "The board is switched off right now."
     if await is_banned_from_board(user_id):
         return "Proposing is switched off for this account."
-    wait = suspended_for(
-        await list_board_strikes(user_id, network, now - STRIKE_WINDOW_SECONDS), now
-    )
+    wait = await _board_ban(user_id, network, now)
     if wait:
         return f"suspended:{wait}"
     return None
@@ -8202,6 +8274,9 @@ async def run_tango_sweep() -> dict:
             # And one that ran out in ACCEPTED was never approved by its taker,
             # with the maker's coins locked meanwhile.
             ghosted = bool(rnd.offer_id) and rnd.status == "ACCEPTED"
+            # And one that ran out in A_SIGNED was never completed by the maker,
+            # with the taker's coins locked meanwhile (2026-12-01).
+            stalled = bool(rnd.offer_id) and rnd.status == "A_SIGNED"
             await update_tango_round(
                 rnd.id, status="CANCELLED", reject_reason=EXPIRED
             )
@@ -8210,6 +8285,8 @@ async def run_tango_sweep() -> dict:
                 await _strike_board_maker(rnd.b_user_id, rnd.network, now)
             if ghosted and rnd.a_user_id:
                 await _strike_board_taker(rnd.a_user_id, rnd.network, now)
+            if stalled and rnd.b_user_id:
+                await _strike_board_maker(rnd.b_user_id, rnd.network, now)
             # Both sides are told, not just one: each had coins held against
             # this round and each can now use them again. No amount, the same
             # rule as every other push here.
