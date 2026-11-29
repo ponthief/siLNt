@@ -371,8 +371,8 @@ def matcher_limit_line(limit: int) -> str:
     if limit <= 0:
         return "This Tango cannot be matched."
     if limit == 1:
-        return "This Tango takes only 1 coin from you."
-    return f"This Tango takes at most {limit} coins from you."
+        return "You must only select 1 coin."
+    return f"You must only select {limit} coins."
 
 
 def proposal_shortfall(

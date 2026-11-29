@@ -1624,8 +1624,8 @@ def test_a_round_nobody_can_match_says_so():
     a = [coin(0xA0, 36_000, A_SECRET)]
     assert tango.max_matcher_coins(a, 35_750, 2) == 0
     assert tango.matcher_limit_line(0) == "This Tango cannot be matched."
-    assert tango.matcher_limit_line(1) == "This Tango takes only 1 coin from you."
-    assert tango.matcher_limit_line(3) == "This Tango takes at most 3 coins from you."
+    assert tango.matcher_limit_line(1) == "You must only select 1 coin."
+    assert tango.matcher_limit_line(3) == "You must only select 3 coins."
 
 
 def test_a_proposal_must_leave_room_for_a_few_matcher_coins():
