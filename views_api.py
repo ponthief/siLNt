@@ -6866,6 +6866,14 @@ async def api_tango_propose(
     )
     offer = None
     if data.offer_id:
+        # Paused for abandoning matched rounds (see `_strike_board_taker`).
+        pause = await _taker_pause(uid, wallet.network, int(time.time()))
+        if pause:
+            raise HTTPException(
+                status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                detail=f"Taking offers is paused. You can take again in "
+                       f"{_hours_minutes(pause)}.",
+            )
         # A proposal that answers a board offer. The ONE hole in the connection
         # rule, and only for a round that matches a live offer exactly: without
         # that, "anyone" would mean anyone can push a proposal at anyone.
@@ -7245,10 +7253,12 @@ async def api_tango_accept(
         b_change_spk=b_change_spk,
         b_payout=b_payout,
         b_payout_tweak=b_payout_tweak,
-        # A board proposal was made on the short answer window. Answered, it is
-        # an ordinary round and gets the ordinary day.
+        # A board proposal was made on the short answer window, and the maker's
+        # coins lock from here, so the taker's approval gets a short window of
+        # its own rather than the round's day (2026-11-29). An ordinary round
+        # keeps the day.
         **(
-            {"expires_at": int(time.time()) + TANGO_EXPIRY_SECONDS}
+            {"expires_at": int(time.time()) + STEP_WINDOW_SECONDS}
             if rnd.offer_id else {}
         ),
     )
@@ -7368,6 +7378,12 @@ async def api_tango_sign(
             status="A_SIGNED",
             a_witnesses=json.dumps(witness_hex),
             unsigned_tx=tx.serialize().hex(),
+            # The maker's completion gets its own window on a board round, from
+            # now: what is left of the taker's must not be all the maker has.
+            **(
+                {"expires_at": int(time.time()) + STEP_WINDOW_SECONDS}
+                if rnd.offer_id else {}
+            ),
         )
         await _notify_tango(
             rnd.b_user_id, "Tango ready",
@@ -7441,9 +7457,16 @@ async def api_tango_cancel(
             status_code=HTTPStatus.CONFLICT,
             detail=f"This Tango is already {rnd.status.lower()}.",
         )
+    # A taker backing out AFTER the maker matched, in their own turn, is the
+    # abandonment the board's taker strikes exist for. Read before the status
+    # changes. Before the match it is free, and after the taker has approved it
+    # is the way out of a maker who has stopped answering.
+    abandoned = bool(rnd.offer_id) and rnd.status == "ACCEPTED" and role == "a"
     updated = await update_tango_round(
         rid, status="CANCELLED", reject_reason=cancelled_by(role)
     )
+    if abandoned:
+        await _strike_board_taker(rnd.a_user_id, rnd.network, int(time.time()))
     note = clean_cancel_note(data.note if data else None)
     # Whether the note actually landed, SAID TO THE CALLER and not only to the
     # log. Somebody who types a reason and is told the round was cancelled has
@@ -7479,6 +7502,7 @@ from .helpers.tangooffers import (  # noqa: E402
     ANSWER_WINDOW_SECONDS,
     OFFER_TAKEN,
     OFFER_WITHDRAWN,
+    STEP_WINDOW_SECONDS,
     RateLimiter as _BoardRateLimiter,
 )
 
@@ -7827,8 +7851,12 @@ async def api_tango_offers(
         # Seconds until this user may post again, 0 if they may. A ban or the
         # switch reads as `can_post: false` with nothing to count down.
         "suspended_for": suspended,
+        # Seconds until this user may TAKE an offer again, 0 if they may. Counted
+        # by the server's clock like `suspended_for`.
+        "take_suspended_for": await _taker_pause(uid, net, now),
         "can_post": refusal is None,
         "answer_seconds": board.ANSWER_WINDOW_SECONDS,
+        "step_seconds": board.STEP_WINDOW_SECONDS,
         "offers": others if enabled else [],
         "mine": mine,
         "denominations": list(board.DENOMINATIONS),
@@ -7974,6 +8002,31 @@ async def _strike_board_maker(user_id: str, network: str, now: int) -> None:
         )
 
 
+async def _strike_board_taker(user_id: str, network: str, now: int) -> None:
+    """A taker abandoned a board round the maker had matched.
+
+    Never raises: it follows a cancel or an expiry that has already happened and
+    must not undo either. The cost is on taking, not posting: enough of these in
+    a day and they cannot take an offer until the oldest has aged out.
+    """
+    from .crud import record_taker_strike
+
+    try:
+        await record_taker_strike(user_id, network, now)
+    except Exception as e:
+        logger.warning(f"tango board: could not record a taker strike for {user_id}: {e}")
+
+
+async def _taker_pause(user_id: str, network: str, now: int) -> int:
+    """Seconds until this user may take an offer again, 0 if they may now."""
+    from .crud import list_taker_strikes
+    from .helpers.tangooffers import STRIKE_WINDOW_SECONDS, suspended_for
+
+    return suspended_for(
+        await list_taker_strikes(user_id, network, now - STRIKE_WINDOW_SECONDS), now
+    )
+
+
 async def _board_refusal(user_id: str, network: str, now: int) -> Optional[str]:
     """Why this user may not post right now, or None."""
     from .crud import is_banned_from_board, list_board_strikes
@@ -8112,12 +8165,17 @@ async def run_tango_sweep() -> dict:
             # A board proposal that ran out still PROPOSED was never answered.
             # Read before the status changes below.
             unanswered = bool(rnd.offer_id) and rnd.status == "PROPOSED"
+            # And one that ran out in ACCEPTED was never approved by its taker,
+            # with the maker's coins locked meanwhile.
+            ghosted = bool(rnd.offer_id) and rnd.status == "ACCEPTED"
             await update_tango_round(
                 rnd.id, status="CANCELLED", reject_reason=EXPIRED
             )
             expired += 1
             if unanswered and rnd.b_user_id:
                 await _strike_board_maker(rnd.b_user_id, rnd.network, now)
+            if ghosted and rnd.a_user_id:
+                await _strike_board_taker(rnd.a_user_id, rnd.network, now)
             # Both sides are told, not just one: each had coins held against
             # this round and each can now use them again. No amount, the same
             # rule as every other push here.
@@ -8135,12 +8193,17 @@ async def run_tango_sweep() -> dict:
     # What was already proposed against one keeps its own clock.
     offers_expired = 0
     try:
-        from .crud import delete_expired_tango_offers, delete_old_board_strikes
+        from .crud import (
+            delete_expired_tango_offers,
+            delete_old_board_strikes,
+            delete_old_taker_strikes,
+        )
         from .helpers.tangooffers import STRIKE_WINDOW_SECONDS
 
         offers_expired = await delete_expired_tango_offers(now)
         # Strikes older than the window no longer count for anything.
         await delete_old_board_strikes(now - STRIKE_WINDOW_SECONDS)
+        await delete_old_taker_strikes(now - STRIKE_WINDOW_SECONDS)
     except Exception as e:
         logger.warning(f"tango sweep: could not expire offers: {e}")
 

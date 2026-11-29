@@ -1596,3 +1596,29 @@ async def m048_tango_board_abuse(db):
         """
     )
 
+
+async def m049_tango_taker_strikes(db):
+    """One row each time a taker abandons a board round the maker had matched.
+
+    The maker's coins lock at the match, so a taker who then neither approves nor
+    cancels holds them until the round runs out. Enough of these in a day and
+    that user cannot take offers until the oldest has aged out. A table of its
+    own, beside `tango_board_strikes`, so the two kinds of strike can never be
+    counted as each other's: the maker's costs them their offers and posting,
+    this costs the taker taking.
+
+    Epoch seconds in BIGINT, deleted as they age out, removed with the account.
+    """
+    await db.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS silnt.tango_taker_strikes (
+            user_id    TEXT NOT NULL,
+            network    TEXT NOT NULL,
+            struck_at  {db.big_int} NOT NULL
+        );
+        """
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tango_taker_strikes_user "
+        "ON silnt.tango_taker_strikes (user_id, network, struck_at);"
+    )

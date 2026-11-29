@@ -2093,6 +2093,9 @@ async def delete_all_silnt_data_for_user(user_id: str) -> dict:
         "DELETE FROM silnt.tango_board_strikes WHERE user_id = :uid", {"uid": user_id}
     )
     await db.execute(
+        "DELETE FROM silnt.tango_taker_strikes WHERE user_id = :uid", {"uid": user_id}
+    )
+    await db.execute(
         "DELETE FROM silnt.tango_board_bans WHERE user_id = :uid", {"uid": user_id}
     )
     # Payout rows are the ONE exception to purging: they are the instance's
@@ -4430,6 +4433,37 @@ async def list_board_strikes(user_id: str, network: str, since: int) -> list[int
         {"uid": user_id, "net": network, "since": int(since)},
     )
     return [int(r["struck_at"]) for r in rows]
+
+
+async def record_taker_strike(user_id: str, network: str, now: int) -> None:
+    await db.execute(
+        """
+        INSERT INTO silnt.tango_taker_strikes (user_id, network, struck_at)
+        VALUES (:uid, :net, :at)
+        """,
+        {"uid": user_id, "net": network, "at": int(now)},
+    )
+
+
+async def list_taker_strikes(user_id: str, network: str, since: int) -> list[int]:
+    """When this user abandoned a matched board round, from `since` on."""
+    rows = await db.fetchall(
+        """
+        SELECT struck_at FROM silnt.tango_taker_strikes
+        WHERE user_id = :uid AND network = :net AND struck_at > :since
+        ORDER BY struck_at
+        """,
+        {"uid": user_id, "net": network, "since": int(since)},
+    )
+    return [int(r["struck_at"]) for r in rows]
+
+
+async def delete_old_taker_strikes(before: int) -> int:
+    result = await db.execute(
+        "DELETE FROM silnt.tango_taker_strikes WHERE struck_at <= :before",
+        {"before": int(before)},
+    )
+    return getattr(result, "rowcount", 0) or 0
 
 
 async def delete_old_board_strikes(before: int) -> int:

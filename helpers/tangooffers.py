@@ -71,11 +71,24 @@ MAX_BOARD_PROPOSALS_PER_TAKER = 3  # live PROPOSED rounds a taker has out
 # round's 24 hours, and accepting it gives the round its full day back.
 ANSWER_WINDOW_SECONDS = 2 * 60 * 60
 
+# AFTER the maker matches, each step of a board round has this long, not the
+# round's day. The maker's coins lock at the match, so a taker who then goes
+# quiet holds them for as long as the clock allows (2026-11-29). It is per step:
+# the taker's approval gets it from the match, and the maker's completion gets a
+# fresh one from the approval, so neither side is hurried by the other's pace.
+# An ordinary (non-board) round keeps its day.
+STEP_WINDOW_SECONDS = 2 * 60 * 60
+
 # A proposal that expires unanswered is a strike against the maker. This many in
 # the window and they cannot post, and what they have up comes down. Answering
 # is what clears the record: declining counts, because declining is an answer.
 STRIKE_LIMIT = 3
 STRIKE_WINDOW_SECONDS = 24 * 60 * 60
+# The TAKER's strikes use the same limit and window, in their own table. A strike
+# is a board round abandoned in the taker's own turn after the maker matched:
+# cancelled by the taker, or left to run out. Cancelling BEFORE the maker matches
+# is free, and so is cancelling once the taker has approved (that is the way out
+# of a maker who has stopped answering).
 
 # Offers that one wallet's SP address may have up across ALL accounts. The same
 # seed imported into several accounts passes the funding check in every one of

@@ -197,6 +197,11 @@ class _Db:
                  struck_at BIGINT NOT NULL)"""
         )
         self.c.execute(
+            """CREATE TABLE silnt.tango_taker_strikes (
+                 user_id TEXT NOT NULL, network TEXT NOT NULL,
+                 struck_at BIGINT NOT NULL)"""
+        )
+        self.c.execute(
             """CREATE TABLE silnt.tango_board_bans (
                  user_id TEXT PRIMARY KEY, username TEXT NOT NULL,
                  banned_at BIGINT NOT NULL)"""
@@ -449,13 +454,17 @@ def test_the_floor_is_not_small():
     assert min(board.DENOMINATIONS) >= 60_000
 
 
-def test_a_board_proposal_gets_two_hours_and_an_answered_one_gets_its_day_back():
+def test_a_board_proposal_gets_two_hours_and_an_answered_one_gets_a_step_window():
     assert board.ANSWER_WINDOW_SECONDS == 2 * 3600
     assert board.ANSWER_WINDOW_SECONDS < 86400
     prop = _fn(VIEWS, "api_tango_propose")
     assert "ANSWER_WINDOW_SECONDS if offer else TANGO_EXPIRY_SECONDS" in prop
     acc = _fn(VIEWS, "api_tango_accept")
-    assert '"expires_at": int(time.time()) + TANGO_EXPIRY_SECONDS' in acc
+    # CHANGED 2026-11-29: an answered board round no longer gets its full day
+    # back. The maker's coins lock at the match, so the taker's approval gets
+    # STEP_WINDOW_SECONDS (see test_each_step_of_a_board_round_has_two_hours).
+    assert '"expires_at": int(time.time()) + STEP_WINDOW_SECONDS' in acc
+    assert "TANGO_EXPIRY_SECONDS" not in acc
     assert "if rnd.offer_id" in acc
 
 
@@ -786,3 +795,70 @@ def test_posting_without_coins_says_so_before_it_says_duplicate():
     assert "No available coins for new offer." in body
     assert "do not cover that amount" not in body
     assert body.index("_tango_maker_can_fund") < body.index("You already have that offer up.")
+
+
+# ── a taker who backs out after the maker matched (2026-11-29) ───────────────
+
+
+def test_each_step_of_a_board_round_has_two_hours():
+    assert board.STEP_WINDOW_SECONDS == 2 * 3600 < 86400
+    sign = _fn(VIEWS, "api_tango_sign")
+    # The taker's approval gets a fresh step window for the maker's completion,
+    # on a board round only: what is left of the taker's must not be all the
+    # maker has, and an ordinary round keeps its day.
+    a_branch = sign[sign.index('status="A_SIGNED"'):sign.index("return updated.dict()")]
+    assert '"expires_at": int(time.time()) + STEP_WINDOW_SECONDS' in a_branch
+    assert "if rnd.offer_id" in a_branch
+    # Importable where the handlers use it.
+    assert "STEP_WINDOW_SECONDS,\n    RateLimiter" in VIEWS
+    # An ordinary round is untouched: the day is still what a proposal gets.
+    assert "TANGO_EXPIRY_SECONDS" in _fn(VIEWS, "api_tango_propose")
+
+
+def test_taker_strikes_are_their_own_table_and_count_per_user_and_network():
+    ns, db = _crud()
+    for t in (100, 200, 300):
+        run(ns["record_taker_strike"]("u1", "mainnet", t))
+    run(ns["record_taker_strike"]("u1", "signet", 250))
+    # The maker's strikes are not the taker's, in either direction.
+    run(ns["record_board_strike"]("u1", "mainnet", 400))
+    assert run(ns["list_taker_strikes"]("u1", "mainnet", 0)) == [100, 200, 300]
+    assert run(ns["list_taker_strikes"]("u1", "signet", 0)) == [250]
+    assert run(ns["list_board_strikes"]("u1", "mainnet", 0)) == [400]
+    assert run(ns["delete_old_taker_strikes"](200)) == 2
+    assert run(ns["list_taker_strikes"]("u1", "mainnet", 0)) == [300]
+
+
+def test_a_taker_is_struck_only_for_abandoning_after_the_match():
+    cancel = _fn(VIEWS, "api_tango_cancel")
+    # Board round, ACCEPTED (the maker has matched), and the canceller is the
+    # taker (A). Read BEFORE the status changes.
+    assert 'abandoned = bool(rnd.offer_id) and rnd.status == "ACCEPTED" and role == "a"' in cancel
+    assert cancel.index("abandoned =") < cancel.index('status="CANCELLED"')
+    assert "_strike_board_taker(rnd.a_user_id" in cancel
+    sweep = _fn(VIEWS, "run_tango_sweep")
+    assert 'ghosted = bool(rnd.offer_id) and rnd.status == "ACCEPTED"' in sweep
+    assert sweep.index("ghosted =") < sweep.index('status="CANCELLED"')
+    assert "_strike_board_taker(rnd.a_user_id, rnd.network, now)" in sweep
+    assert "delete_old_taker_strikes" in sweep
+    # Never raises: it follows a cancel or an expiry that already happened.
+    assert "except Exception" in _fn(VIEWS, "_strike_board_taker")
+
+
+def test_a_paused_taker_cannot_take_and_is_told_how_long():
+    prop = _fn(VIEWS, "api_tango_propose")
+    assert "_taker_pause(uid, wallet.network" in prop
+    # Only a BOARD proposal: connections still propose to each other freely.
+    assert prop.index("if data.offer_id:") < prop.index("_taker_pause(")
+    assert prop.index("_taker_pause(") < prop.index("_tango_check_board_proposal(")
+    assert "Taking offers is paused." in prop
+    assert '"take_suspended_for": await _taker_pause(uid, net, now)' in _fn(VIEWS, "api_tango_offers")
+    # The same limit and window as the maker's, by the same arithmetic.
+    pause = _fn(VIEWS, "_taker_pause")
+    assert "suspended_for(" in pause and "STRIKE_WINDOW_SECONDS" in pause
+
+
+def test_the_taker_strike_table_exists_and_goes_with_the_account():
+    body = MIG[MIG.index("async def m049_tango_taker_strikes"):]
+    assert "silnt.tango_taker_strikes" in body
+    assert "DELETE FROM silnt.tango_taker_strikes WHERE user_id = :uid" in CRUD
