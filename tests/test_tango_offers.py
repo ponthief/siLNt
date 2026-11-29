@@ -873,12 +873,12 @@ def test_a_coin_a_live_round_holds_cannot_be_frozen():
     freeze_branch = body[body.index("if data.frozen:"):body.index("else:")]
     assert "get_reserved_tango_outpoints(" in freeze_branch
     assert "outpoint_key(txid, vout)" in freeze_branch
-    assert "That coin is in a Tango." in freeze_branch
+    assert "Coins cannot be Frozen while in Tango." in freeze_branch
     assert "HTTPStatus.CONFLICT" in freeze_branch
     # The refusal sits BEFORE the write, and unfreezing is never refused.
-    assert freeze_branch.index("That coin is in a Tango.") < freeze_branch.index("set_utxo_freeze_manual")
+    assert freeze_branch.index("Coins cannot be Frozen while in Tango.") < freeze_branch.index("set_utxo_freeze_manual")
     assert "clear_utxo_freeze_manual" in body[body.index("else:"):]
-    assert "That coin" not in body[body.index("else:"):]
+    assert "Coins cannot" not in body[body.index("else:"):]
 
 
 def test_plan_says_what_is_required_and_has_no_smaller_amount_to_offer():

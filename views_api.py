@@ -2405,7 +2405,7 @@ async def api_set_utxo_frozen(
         ):
             raise HTTPException(
                 status_code=HTTPStatus.CONFLICT,
-                detail="That coin is in a Tango. Cancel the Tango to free it.",
+                detail="Coins cannot be Frozen while in Tango.",
             )
         await set_utxo_freeze_manual(txid, vout)
     else:
