@@ -1645,3 +1645,13 @@ def test_propose_and_accept_use_them():
     acc = src[src.index("async def api_tango_accept"):]
     acc = acc[: acc.index("\n@silnt_api_router")]
     assert "max_matcher_coins(" in acc and "matcher_limit_line(" in acc
+
+
+def test_propose_and_accept_say_how_many_of_your_proposals_came_down():
+    """The proposer's own board proposal is taken down when their coins go into
+    a round; finding it gone with nothing said was reported (2026-12-01)."""
+    src = (ROOT / "views_api.py").read_text()
+    for name in ("api_tango_propose", "api_tango_accept"):
+        body = src[src.index(f"async def {name}"):]
+        body = body[: body.index("\n@silnt_api_router")]
+        assert 'out["withdrawn_proposals"] = await _take_down_unfundable_offers(' in body, name

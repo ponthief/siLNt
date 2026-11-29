@@ -6952,8 +6952,11 @@ async def api_tango_propose(
     await _notify_tango(
         partner.id, "Tango proposal", "Someone has sent you a Tango proposal. Open WhiSPa to look."
     )
-    await _take_down_unfundable_offers(uid, wallet.network)
-    return rnd.dict()
+    # Told to the proposer, who would otherwise find their own proposal gone: the
+    # coins they just put in a round are what it could no longer be funded from.
+    out = rnd.dict()
+    out["withdrawn_proposals"] = await _take_down_unfundable_offers(uid, wallet.network)
+    return out
 
 
 # ── Tango change routed to the instance ─────────────────────────────────────
@@ -7299,8 +7302,9 @@ async def api_tango_accept(
     if rnd.offer_id:
         await _close_tango_offer(rnd.offer_id, keep_round=rid, reason=OFFER_TAKEN)
     await _cancel_unfundable_proposals(uid, rnd.network, keep_round=rid)
-    await _take_down_unfundable_offers(uid, rnd.network)
-    return updated.dict()
+    out = updated.dict()
+    out["withdrawn_proposals"] = await _take_down_unfundable_offers(uid, rnd.network)
+    return out
 
 
 @silnt_api_router.post("/api/v1/tango/rounds/{rid}/sign")
