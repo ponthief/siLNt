@@ -175,6 +175,7 @@ from .crud import (
     is_username_approved_elsewhere,
     sp_address_has_approved_bitmail,
     update_bip353_request_status,
+    set_bip353_final_username,
     cancel_user_request,
     restore_utxo_to_unspent,
     get_wallet_unspent_balance,
@@ -2160,36 +2161,39 @@ async def api_setup_bip353(
             detail="That BitMail username is already taken or reserved.",
         )
 
+    # The request row comes FIRST: the publisher writes nothing without one.
+    direct = await create_bip353_request(
+        user_id=wallet.user, wallet_id=wallet_id, sp_address=wallet.sp_address,
+        requested_username=uname_l, message="Published directly by an admin.",
+        address_id=None,
+    )
+    await set_bip353_final_username(direct.id, uname_l)
     try:
         result = await create_bip353_record(
             api_token=cf.api_token,
             zone_id=cf.zone_id,
             domain=cf.domain,
-            username=data.username.lower(),
+            username=uname_l,
             sp_address=wallet.sp_address,
             ttl=data.ttl,
+            request_id=direct.id,
         )
-    except CloudflareError as e:
-        raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail=str(e))
     except Exception as e:
+        # Nothing was published, so the row must not hold the name or burn the
+        # address's one BitMail.
+        await update_bip353_request_status(
+            req_id=direct.id, status="cancelled", processed_by=wallet.user,
+            reject_reason="publish failed",
+        )
+        if isinstance(e, CloudflareError):
+            raise HTTPException(status_code=HTTPStatus.BAD_GATEWAY, detail=str(e))
         raise HTTPException(status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail=str(e))
 
-    # Update wallet hr_address
     await update_hr_address(wallet_id, result["hr_address"])
-    # An approved row for it, so Admin lists it and the lifetime cap, the burned
-    # slot and the tamper sweep all see it like any other approved BitMail.
-    try:
-        direct = await create_bip353_request(
-            user_id=wallet.user, wallet_id=wallet_id, sp_address=wallet.sp_address,
-            requested_username=uname_l, message="Published directly by an admin.",
-            address_id=None,
-        )
-        await update_bip353_request_status(
-            req_id=direct.id, status="approved", processed_by=wallet.user,
-            final_username=uname_l,
-        )
-    except Exception as e:
-        logger.warning(f"could not record the directly published BitMail {uname_l}: {e}")
+    await update_bip353_request_status(
+        req_id=direct.id, status="approved", processed_by=wallet.user,
+        final_username=uname_l,
+    )
     logger.warning(
         f"BitMail published directly by admin {wallet.user}: {result['hr_address']} "
         f"({result['action']}) for wallet {wallet_id}"
@@ -3336,7 +3340,8 @@ async def api_admin_republish_bip353(
         try:
             await create_bip353_record(
                 api_token=cf.api_token, zone_id=cf.zone_id, domain=cf.domain,
-                username=name, sp_address=sp,
+                username=name, sp_address=sp, request_id=row["id"],
+                allow_update=True,   # only ever an ALREADY-ISSUED record, which just changes its key
             )
             out["rewritten"].append(name)
         except Exception as e:
@@ -3391,8 +3396,13 @@ async def api_admin_approve_request(
                    "Set it up in Settings → Cloudflare first.",
         )
 
-    # 1. Write the Cloudflare TXT record.
-    #    ★ Confirm the function name + arg order matches your bip353_cloudflare.py ★
+    # 1. Write the Cloudflare TXT record. The publisher refuses unless this very
+    #    request row names the final username, so record it first.
+    if not await set_bip353_final_username(req_id, final_username):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Request is no longer pending.",
+        )
     try:
         await create_bip353_record(
             api_token  = cf_config.api_token,
@@ -3400,6 +3410,7 @@ async def api_admin_approve_request(
             domain     = cf_config.domain,
             username   = final_username,
             sp_address = req.sp_address,
+            request_id = req_id,
         )
     except Exception as e:
         logger.error(f"Cloudflare BIP-353 create failed for {final_username}: {e}")

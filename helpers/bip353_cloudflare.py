@@ -9,7 +9,7 @@ The key is the address's own HRP, per BIP-321 — see helpers/bip321.py.
 
 import httpx
 from loguru import logger
-from ..crud import get_cloudflare_config
+from ..crud import get_bip353_request, get_cloudflare_config
 from .bip321 import sp_uri
 
 CF_API = "https://api.cloudflare.com/client/v4"
@@ -73,15 +73,53 @@ async def create_bip353_record(
     username: str,
     sp_address: str,
     ttl: int = 300,
+    *,
+    request_id: str,
+    allow_update: bool = False,
 ) -> dict:
     """
-    Create or update a BIP-353 TXT record in Cloudflare.
-    Returns {"record_name": ..., "hr_address": ..., "action": "created"|"updated"}
-    """    
+    Publish a BIP-353 TXT record in Cloudflare. Returns
+    {"record_name": ..., "hr_address": ..., "action": "created"|"updated"}
+
+    THIS IS THE ONLY PLACE A BITMAIL RECORD IS WRITTEN, so the two rules live
+    here and not in the callers (2026-12-01: a record appeared in DNS with no
+    request row behind it, written by a route that had checked neither):
+
+    * **There must be a request row for exactly this.** `request_id` names a
+      row in silnt.bip353_requests that is pending or approved, whose
+      final_username is `username` and whose sp_address is `sp_address`.
+      Nothing else is allowed to publish: no row, a row for another name or
+      another address, or a rejected/cancelled one, and nothing is written.
+    * **It is never overwritten.** Cloudflare's write here is create-or-update,
+      so a name that already has a record would be repointed. An existing record
+      is refused unless the caller passes `allow_update`, which only the
+      admin's re-publish of an already-issued BitMail does.
+    """
+    username = (username or "").strip().lower()
+    row = await get_bip353_request(request_id) if request_id else None
+    if (
+        row is None
+        or row.status not in ("pending", "approved")
+        or (row.final_username or "").strip().lower() != username
+        or (row.sp_address or "").strip() != (sp_address or "").strip()
+    ):
+        logger.error(
+            f"BitMail publish REFUSED for {username!r}: no pending/approved request "
+            f"row matches (request_id={request_id!r})"
+        )
+        raise CloudflareError(
+            "No matching BitMail request on record; nothing was published."
+        )
+
     record_name = bip353_record_name(username, domain)
     content = bip353_record_content(sp_address)
 
     existing_id = await find_existing_record(api_token, zone_id, record_name)
+    if existing_id and not allow_update:
+        logger.error(f"BitMail publish REFUSED: {record_name} is already set")
+        raise CloudflareError(
+            "That BitMail is already published; it is never overwritten."
+        )
 
     payload = {
         "type": "TXT",

@@ -1946,6 +1946,17 @@ async def sp_address_has_approved_bitmail(sp_address: str) -> bool:
     )
     return row is not None
     
+async def set_bip353_final_username(req_id: str, final_username: str) -> int:
+    """Fix the name a PENDING request will be published under, before anything is
+    written to DNS: the publisher refuses unless the row already names it."""
+    result = await db.execute(
+        """UPDATE silnt.bip353_requests SET final_username = :u
+           WHERE id = :id AND status = 'pending'""",
+        {"id": req_id, "u": final_username},
+    )
+    return getattr(result, "rowcount", 0) or 0
+
+
 async def update_bip353_request_status(
     req_id:        str,
     status:        str,
@@ -3813,7 +3824,7 @@ async def list_approved_bitmails() -> list[dict]:
     recorded, and the owning user_id/wallet_id. Used by the tamper sweep to
     resolve each via DNS and compare against the recorded SP."""
     rows = await db.fetchall(
-        """SELECT final_username, sp_address, user_id, wallet_id, address_id
+        """SELECT id, final_username, sp_address, user_id, wallet_id, address_id
            FROM silnt.bip353_requests
            WHERE status = 'approved' AND final_username IS NOT NULL""",
     )
