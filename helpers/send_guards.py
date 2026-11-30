@@ -86,15 +86,23 @@ async def validate_spendable_utxos(
             detail="No UTXOs provided for the transaction.",
         )
 
-    def _txid(u):
-        return u["txid"] if isinstance(u, dict) else u.txid
+    def _outpoint(u):
+        """(txid, vout) from a dict or a model, or a 400. A caller can post
+        anything here, and a KeyError is a 500 that reads as our bug."""
+        try:
+            txid = u["txid"] if isinstance(u, dict) else u.txid
+            vout = u.get("vout", 0) if isinstance(u, dict) else getattr(u, "vout", 0)
+            vout = int(vout or 0)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            txid, vout = None, -1
+        if not isinstance(txid, str) or not txid or vout < 0:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail="Each UTXO needs a txid and a vout.",
+            )
+        return txid, vout
 
-    def _vout(u):
-        if isinstance(u, dict):
-            return int(u.get("vout", 0))
-        return int(getattr(u, "vout", 0) or 0)
-
-    pairs = [(_txid(u), _vout(u)) for u in utxos]
+    pairs = [_outpoint(u) for u in utxos]
     rows = await get_eligible_utxos(wallet_id=wallet_id, txid_vout_pairs=pairs)
     eligible = {(r["txid"], r["vout"]) for r in rows}
 

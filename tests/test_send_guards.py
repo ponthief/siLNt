@@ -122,6 +122,25 @@ async def test_an_empty_selection_is_refused():
         await g.validate_spendable_utxos("w", [], False)
 
 
+@pytest.mark.asyncio
+async def test_a_malformed_outpoint_is_a_400_never_a_500():
+    """Reported 2026-11-30 from a probe's POST /tx/prepare: a utxo without a
+    txid raised KeyError and answered 500, which reads as a server bug and
+    puts a stack trace in the log for every such request."""
+    async def fake(wallet_id, txid_vout_pairs):
+        raise AssertionError("the database must not be asked about junk")
+
+    g.get_eligible_utxos = fake
+    for bad in (
+        {}, {"vout": 0}, {"txid": None}, {"txid": ""}, {"txid": 5, "vout": 0},
+        {"txid": "11" * 32, "vout": "x"}, {"txid": "11" * 32, "vout": -1},
+        {"txid": "11" * 32, "vout": [1]}, "nonsense", 7, None,
+    ):
+        with pytest.raises(HTTPException) as e:
+            await g.validate_spendable_utxos("w", [bad], False)
+        assert e.value.status_code == 400, bad
+
+
 # ── the BitMail tampering guard ──────────────────────────────────────────────
 
 def _dns(result: str):

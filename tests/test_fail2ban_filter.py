@@ -29,7 +29,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILTER = ROOT / "deploy" / "fail2ban" / "filter.d" / "lnbits-probe.conf"
 JAIL = ROOT / "deploy" / "fail2ban" / "jail.d" / "lnbits.local"
 
-ADDR = r"(?P<host>(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f:]+)"
+# A stand-in for fail2ban's <ADDR>: IPv4, IPv4-mapped IPv6 (::ffff:192.0.2.1), or
+# IPv6. The filter's `:\d+ - "` after it is what makes the engine give back the
+# port, so this has to stay greedy-with-backtracking like fail2ban's own.
+ADDR = r"(?P<host>[0-9a-f:]*:(?:\d{1,3}\.){3}\d{1,3}|(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f:]+)"
 
 
 def _filter() -> configparser.ConfigParser:
@@ -115,6 +118,23 @@ def test_probe_paths_are_matched_for_any_method_and_for_4xx_statuses():
     assert hit(req("/.env", ip="2001:db8::1")) == "2001:db8::1"
 
 
+def test_an_ipv6_client_is_banned_as_itself_not_as_itself_plus_the_port():
+    """The log prints the client and the proxy's port with a colon between, and
+    the port is 0 behind Caddy: `2a09:bac5:79:299b::425:4d:0` is the address
+    `2a09:bac5:79:299b::425:4d` and port 0. A regex that takes the whole run of
+    hex and colons as the host bans an address that is not the sender's."""
+    for ip in (
+        "2a09:bac5:79:299b::425:4d",      # reported 2026-11-30
+        "2001:db8::1", "2001:db8:0:0:0:0:0:1", "::1", "fe80::1", "::ffff:192.0.2.1",
+        "2a01:4f8:c17:1234:5678:9abc:def0:1234",
+    ):
+        assert hit(req("/.env", ip=ip)) == ip, ip
+        assert hit(req("/api/graphql", method="POST", ip=ip)) == ip, ip
+    # and a non-zero port is stripped the same way
+    line = '2026-11-30 03:00:00.10 | INFO | 2a09:bac5:79:299b::425:4d:51234 - "GET /.env HTTP/1.1" 404'
+    assert hit(line) == "2a09:bac5:79:299b::425:4d"
+
+
 def test_a_probe_that_was_actually_served_is_not_counted():
     # A 200 or a redirect is not a failed probe: whatever answered it was ours.
     for status in (200, 204, 301, 302, 500):
@@ -178,6 +198,17 @@ def test_the_jail_never_bans_the_proxy_or_the_host_itself():
     ignore = _jail()["ignoreip"].split()
     for net in ("127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
         assert net in ignore, net
+
+
+def test_the_jail_does_not_pick_an_ipv4_only_ban_action():
+    """fail2ban 0.10+ bans an IPv6 address through the stock iptables/nftables
+    actions; naming an -proto4 or ipv4-only action here would ban the scanner's
+    IPv6 address into nothing and leave it a way in."""
+    j = _jail()
+    for key in ("banaction", "banaction_allports", "action"):
+        v = j.get(key, "")
+        assert "proto4" not in v and "ipv4" not in v.lower(), (key, v)
+    assert "ip6" in JAIL.read_text().lower(), "the jail should say how IPv6 is ignored/banned"
 
 
 def test_the_jail_closes_the_proxys_ports_and_is_not_trigger_happy():

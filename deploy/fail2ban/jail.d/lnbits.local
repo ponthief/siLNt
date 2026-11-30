@@ -19,6 +19,12 @@ backend  = auto
 # so that is what has to be closed; LNbits itself listens on loopback.
 port     = http,https
 
+# IPv6: the filter reads either family (the log prints the client address and
+# the proxy's port, `2a09:bac5:79:299b::425:4d:0`, and the filter drops the
+# port), and fail2ban 0.10+ bans an IPv6 address through the same stock action
+# using ip6tables / nftables' ip6 family, so no second action is named here.
+# Check it after install, see README.md ("IPv6").
+#
 # A scanner that asks for /.env asks for twenty more in the same second, so
 # three is generous, and no real client ever matches one of these paths.
 maxretry = 3

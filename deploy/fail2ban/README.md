@@ -25,6 +25,33 @@ sudo fail2ban-client status lnbits-probe
 one that matters: a filter that matches nothing leaves a jail that looks
 perfectly healthy.
 
+## IPv6
+
+Scanners arrive over IPv6 too, and the log line carries the address and then
+the proxy's port with a colon between, so an IPv6 client reads
+`2a09:bac5:79:299b::425:4d:0`: the address is `2a09:bac5:79:299b::425:4d` and the
+`:0` is the port. The filter anchors on that `:port - "` and bans the address
+without it. `tests/test_fail2ban_filter.py` runs the reported address, compressed
+and full forms and an IPv4-mapped one.
+
+The ban itself is the jail's action, and it must be one that handles IPv6.
+fail2ban 0.10 and later does this with the stock `iptables-multiport` (it calls
+`ip6tables` for an IPv6 address) or `nftables-multiport`; fail2ban older than
+0.10, or an `*-proto4` / IPv4-only action, bans nothing for IPv6 and says
+nothing. **This was not run against a real fail2ban in the sandbox**, so check
+it once on the host:
+
+```bash
+fail2ban-client --version                       # 0.10 or later
+sudo fail2ban-client set lnbits-probe banip 2001:db8::1
+sudo ip6tables -S | grep f2b-lnbits-probe       # (or: sudo nft list ruleset | grep -A3 f2b)
+sudo fail2ban-client set lnbits-probe unbanip 2001:db8::1
+```
+
+If the rule is not there, the IPv6 half is unprotected: the host may need
+`ip6tables` installed, or an explicit `banaction = nftables-multiport`.
+Docker's `DOCKER-USER` chain needs the `ip6tables` equivalent as well.
+
 ## What it bans, and what it deliberately does not
 
 It matches a request for a **path** nobody legitimate asks for (dotfiles such
