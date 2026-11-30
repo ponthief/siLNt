@@ -55,6 +55,7 @@ from .crud import (
   )  # siLNt's existing config accessor
 from .models import CreateSwapInRequest, SwapInResponse, BoltzSwapRecord, FundedRequest
 from .swap_crypto import encrypt_refund_key
+from .helpers.swaps_switch import require_swaps_enabled
 
 # ── Config ────────────────────────────────────────────────────────────────────
 # boltz_url is stored in the per-network siLNt backend config (same store as
@@ -97,7 +98,7 @@ async def _boltz_post(path: str, body: dict, network: str = DEFAULT_CONFIG_NETWO
         return r.json()
 
 
-silnt_boltz_router = APIRouter()
+silnt_boltz_router = APIRouter(dependencies=[Depends(require_swaps_enabled)])
 
 
 @silnt_boltz_router.get("/api/v1/swap/limits")
@@ -132,6 +133,12 @@ async def api_create_swap_in(
     Create a Boltz v2 submarine swap (chain → lightning). Mints the LN invoice,
     generates a refund key, calls Boltz, returns the lockup address + amount.
     """
+    # The invoice is minted on `data.wallet_id`, so it must be the wallet whose
+    # key was presented. It was not checked: any wallet's admin key could mint
+    # invoices on another wallet.
+    if data.wallet_id != key_info.wallet.id:
+        raise HTTPException(HTTPStatus.FORBIDDEN, "Not your wallet.")
+
     # 1. Mint the BOLT11 invoice on the user's LNbits wallet.
     try:
         payment = await create_invoice(

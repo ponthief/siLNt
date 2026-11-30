@@ -24,6 +24,7 @@ from .boltz_swap import silnt_boltz_router
 from .boltz_refund_api import silnt_refund_router
 from .boltz_refund_api import refund_due_swaps
 from .helpers.errors import exc_text
+from .helpers.swaps_switch import swaps_enabled
 
 
 siLNt_static_files = [
@@ -37,8 +38,14 @@ siLNt_static_files = [
 siLNt_ext: APIRouter = APIRouter(prefix="/siLNt", tags=["siLNt"])
 siLNt_ext.include_router(silnt_generic_router)
 siLNt_ext.include_router(silnt_api_router)
-siLNt_ext.include_router(silnt_boltz_router)
-siLNt_ext.include_router(silnt_refund_router)
+# The Boltz swap routes are mounted only when the operator has switched them on
+# (SILNT_SWAPS_ENABLED); see helpers/swaps_switch.py for why they are off.
+if swaps_enabled():
+    logger.warning("[silnt] Boltz swap routes are ENABLED (SILNT_SWAPS_ENABLED)")
+    siLNt_ext.include_router(silnt_boltz_router)
+    siLNt_ext.include_router(silnt_refund_router)
+else:
+    logger.info("[silnt] Boltz swap routes are off (SILNT_SWAPS_ENABLED is not set)")
 
 
 scheduled_tasks: list[asyncio.Task] = []

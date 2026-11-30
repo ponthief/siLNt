@@ -48,6 +48,7 @@ from .crud import (
 )
 from .boltz_refund import build_refund_tx
 from .helpers.errors import exc_text
+from .helpers.swaps_switch import require_swaps_enabled
 from .models import RefundRequest
 from .swap_crypto import decrypt_refund_key
 
@@ -60,7 +61,7 @@ TERMINAL_STATES = {"transaction.claimed", "invoice.settled"}  # swap succeeded
 # Statuses that are terminal/finished — safe to delete from history.
 DELETABLE_STATES = {"completed", "refunded", "expired"}
 
-silnt_refund_router = APIRouter()
+silnt_refund_router = APIRouter(dependencies=[Depends(require_swaps_enabled)])
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────

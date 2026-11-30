@@ -92,12 +92,18 @@ def test_the_refund_loop_is_paused_on_purpose_and_says_so():
     assert 'create_permanent_unique_task("ext_silnt", _refund_loop)' in src
 
 
-def test_pausing_the_loop_did_not_unmount_the_refund_endpoints():
-    """A swap past its timeout can still be refunded by hand. Removing the
-    manual path as well would strand funds, which is a different decision from
-    switching off a timer."""
+def test_the_refund_endpoints_are_kept_but_mounted_only_behind_the_swap_switch():
+    """Until 2026-12-01 these stayed mounted so a timed-out swap could be
+    refunded by hand. An account then used the swap routes against the Lightning
+    node, and on the operator's instruction every swap route, this one included,
+    is off unless SILNT_SWAPS_ENABLED says otherwise (helpers/swaps_switch.py).
+    The code and routes are NOT deleted: a refund is still one switch away, and
+    tests/test_swaps_disabled.py pins that nothing mounts them without it."""
     src = (ROOT / "__init__.py").read_text(encoding="utf-8")
     assert "siLNt_ext.include_router(silnt_refund_router)" in src
+    assert src.index("if swaps_enabled():") < src.index(
+        "siLNt_ext.include_router(silnt_refund_router)"
+    )
     api = (ROOT / "boltz_refund_api.py").read_text(encoding="utf-8")
     for route in (
         '@silnt_refund_router.get("/api/v1/swap/refundable")',
