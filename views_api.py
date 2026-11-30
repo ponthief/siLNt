@@ -568,6 +568,10 @@ async def api_wallet_update(
                     detail=f"BIP353 resolution failed for {data.hr_address}: {str(e)}",
                 )
             await update_hr_address(wallet.id, data.hr_address)
+            logger.warning(
+                f"BitMail {data.hr_address} attached to wallet {wallet.id} by its owner "
+                f"through a wallet update (no request row)"
+            )
         if data.last_height is not None and int(data.last_height) != wallet.last_height:
             validated_height = await validate_born_height(data.last_height, wallet.network)
             if validated_height is not None:
@@ -2154,6 +2158,11 @@ async def api_setup_bip353(
 
     # Update wallet hr_address
     await update_hr_address(wallet_id, result["hr_address"])
+    # This publishes WITHOUT a request row or an admin. It has to leave a trace.
+    logger.warning(
+        f"BitMail published DIRECTLY (no request, no approval): {result['hr_address']} "
+        f"({result['action']}) by user {wallet.user} for wallet {wallet_id}"
+    )
 
     return {
         "hr_address": result["hr_address"],
@@ -3179,6 +3188,12 @@ async def api_create_bip353_request(
             message            = data.message,
             address_id         = address_id,
         )
+    # The only line that says a request was written (2026-12-01: an admin was
+    # pinged by ntfy and then found no row and no log of the request).
+    logger.info(
+        f"BitMail request {req.id} created: user {user_id} wallet {data.wallet_id} "
+        f"username '{username}'"
+    )
     # Notify admins there's a new BitMail request awaiting review (best-effort).
     try:        
         acct = await get_account(user_id)
@@ -3384,6 +3399,10 @@ async def api_admin_approve_request(
         final_username = final_username,
     )
 
+    logger.info(
+        f"BitMail request {req_id} approved by {key_info.wallet.user}: {full_address} "
+        f"for wallet {req.wallet_id}"
+    )
     return {
         "approved":       True,
         "final_username": final_username,

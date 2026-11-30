@@ -2073,7 +2073,11 @@ async def delete_all_silnt_data_for_user(user_id: str) -> dict:
 
     # Per-user data (keyed by user_id, not wallet_id) — these must be cleaned even
     # if the user somehow had no wallets, so do them unconditionally.
-    await db.execute("DELETE FROM silnt.bip353_requests WHERE user_id = :uid", {"uid": user_id})
+    _gone = await db.execute("DELETE FROM silnt.bip353_requests WHERE user_id = :uid", {"uid": user_id})
+    if getattr(_gone, "rowcount", 0):
+        from loguru import logger as _logger
+
+        _logger.info(f"Deleted {_gone.rowcount} BitMail request row(s) for closed account {user_id}")
     await db.execute("DELETE FROM silnt.trusted_devices  WHERE user_id = :uid", {"uid": user_id})
     await db.execute("DELETE FROM silnt.user_prefs        WHERE user_id = :uid", {"uid": user_id})
     # Where their Tango change was to be sent. A Lightning address is the one
@@ -2318,7 +2322,12 @@ async def delete_bip353_requests_for_wallet(wallet_id: str) -> int:
         "DELETE FROM silnt.bip353_requests WHERE wallet_id = :wid",
         {"wid": wallet_id},
     )
-    return getattr(result, "rowcount", 0) or 0
+    n = getattr(result, "rowcount", 0) or 0
+    if n:
+        from loguru import logger as _logger
+
+        _logger.info(f"Deleted {n} BitMail request row(s) for wallet {wallet_id}")
+    return n
 
 async def list_all_bip353_requests(limit: int = 13, offset: int = 0) -> list[Bip353Request]:
     """All BitMail requests (any status), newest first, paginated. Admin history."""

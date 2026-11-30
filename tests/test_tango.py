@@ -1655,3 +1655,23 @@ def test_propose_and_accept_say_how_many_of_your_proposals_came_down():
         body = src[src.index(f"async def {name}"):]
         body = body[: body.index("\n@silnt_api_router")]
         assert 'out["withdrawn_proposals"] = await _take_down_unfundable_offers(' in body, name
+
+
+def test_bitmail_publishing_and_deleting_leave_a_trace():
+    """An admin was pinged about a BitMail request and found no row and no log
+    (2026-12-01). Success on the request route logged nothing, and three ways to
+    publish or delete without a request row were silent."""
+    views = (ROOT / "views_api.py").read_text()
+    crud = (ROOT / "crud.py").read_text()
+    for name, needle in (
+        ("api_create_bip353_request", "BitMail request {req.id} created"),
+        ("api_admin_approve_request", "approved by"),
+        ("api_setup_bip353", "published DIRECTLY"),
+        ("api_wallet_update", "through a wallet update"),
+    ):
+        if name in views:
+            body = views[views.index(f"async def {name}"):]
+            body = body[: body.index("\n@silnt_api_router")] if "\n@silnt_api_router" in body else body
+            assert needle in body, name
+    assert "BitMail request row(s) for wallet" in crud
+    assert "BitMail request row(s) for closed account" in crud
