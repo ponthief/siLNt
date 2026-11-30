@@ -2120,6 +2120,12 @@ async def api_setup_bip353(
         )
     if wallet.user != key_info.wallet.user:
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Access denied.")
+    # THIS PUBLISHES A BITMAIL WITHOUT THE APPROVAL QUEUE, so it is the operator's
+    # alone (2026-12-01). It was open to any signed-in user, who could claim a
+    # reserved or taken name, overwrite another user's record (Cloudflare "updates"
+    # a record that already exists), and leave no request row for Admin to show.
+    # Users ask through POST /bip353/request.
+    require_admin(key_info)
 
     # Reject if wallet already has BIP-353 — users must remove first, then create
     if wallet.hr_address:
@@ -2141,6 +2147,18 @@ async def api_setup_bip353(
             status_code=HTTPStatus.BAD_REQUEST,
             detail="Cloudflare API not configured. Ask your administrator to set it up.",
         )
+    # Never overwrite: a name that is taken, reserved or already published is not
+    # this call's to take, whoever is asking.
+    uname_l = data.username.lower()
+    if (
+        uname_l in RESERVED_USERNAMES
+        or await is_username_taken(uname_l)
+        or (cf.domain and _bip353_exists_in_dns(uname_l, cf.domain))
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail="That BitMail username is already taken or reserved.",
+        )
 
     try:
         result = await create_bip353_record(
@@ -2158,10 +2176,23 @@ async def api_setup_bip353(
 
     # Update wallet hr_address
     await update_hr_address(wallet_id, result["hr_address"])
-    # This publishes WITHOUT a request row or an admin. It has to leave a trace.
+    # An approved row for it, so Admin lists it and the lifetime cap, the burned
+    # slot and the tamper sweep all see it like any other approved BitMail.
+    try:
+        direct = await create_bip353_request(
+            user_id=wallet.user, wallet_id=wallet_id, sp_address=wallet.sp_address,
+            requested_username=uname_l, message="Published directly by an admin.",
+            address_id=None,
+        )
+        await update_bip353_request_status(
+            req_id=direct.id, status="approved", processed_by=wallet.user,
+            final_username=uname_l,
+        )
+    except Exception as e:
+        logger.warning(f"could not record the directly published BitMail {uname_l}: {e}")
     logger.warning(
-        f"BitMail published DIRECTLY (no request, no approval): {result['hr_address']} "
-        f"({result['action']}) by user {wallet.user} for wallet {wallet_id}"
+        f"BitMail published directly by admin {wallet.user}: {result['hr_address']} "
+        f"({result['action']}) for wallet {wallet_id}"
     )
 
     return {

@@ -1666,7 +1666,7 @@ def test_bitmail_publishing_and_deleting_leave_a_trace():
     for name, needle in (
         ("api_create_bip353_request", "BitMail request {req.id} created"),
         ("api_admin_approve_request", "approved by"),
-        ("api_setup_bip353", "published DIRECTLY"),
+        ("api_setup_bip353", "published directly by admin"),
         ("api_wallet_update", "through a wallet update"),
     ):
         if name in views:
@@ -1675,3 +1675,19 @@ def test_bitmail_publishing_and_deleting_leave_a_trace():
             assert needle in body, name
     assert "BitMail request row(s) for wallet" in crud
     assert "BitMail request row(s) for closed account" in crud
+
+
+def test_direct_bitmail_publishing_is_the_operators_and_never_overwrites():
+    """POST /wallet/{id}/bip353/setup published a record with no approval, for any
+    signed-in user, over any existing record (2026-12-01)."""
+    views = (ROOT / "views_api.py").read_text()
+    body = views[views.index("async def api_setup_bip353"):]
+    body = body[: body.index("\n@silnt_api_router")]
+    assert "require_admin(key_info)" in body
+    # Before anything is written to Cloudflare.
+    assert body.index("require_admin(key_info)") < body.index("create_bip353_record(")
+    # A taken, reserved or published name is refused, before the write.
+    for needle in ("RESERVED_USERNAMES", "is_username_taken(", "_bip353_exists_in_dns("):
+        assert needle in body and body.index(needle) < body.index("create_bip353_record("), needle
+    # And it leaves an approved row Admin can list.
+    assert "create_bip353_request(" in body and 'status="approved"' in body
