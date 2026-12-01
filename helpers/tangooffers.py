@@ -86,14 +86,17 @@ STEP_WINDOW_SECONDS = 2 * 60 * 60
 # cancelling before the maker matched is free, as is cancelling once the taker has
 # approved (the way out of a maker who has stopped answering).
 #
-# STRIKE_LIMIT strikes inside STRIKE_WINDOW_SECONDS ban the user from the board, to
-# post AND to take, for BAN_SECONDS from the latest strike. They are counted as one
-# set: the maker's and the taker's tables are two records and one ledger. The
-# window is how long a strike counts, so the ban is not a cliff: a user who is
-# back after seven days still has their strikes, and one more is another ban.
-STRIKE_LIMIT = 3
+# ONE STRIKE IS A BAN, FOR A DAY (2026-12-01, asked as "Complete your Tango steps
+# within 2 hours or risk being banned from new Tango for a day.. let's drop 3
+# strikes"). It was three strikes in thirty days and a ban of seven. STRIKE_LIMIT is
+# kept as a number rather than deleted, so the rule stays one edit and the code that
+# counts strikes (both tables, one ledger) is the same code: a held-up step now
+# reaches the limit by itself, and the ban runs BAN_SECONDS from the latest strike,
+# so a strike that lands during a ban pushes it out. The window is only how long a
+# strike is remembered before the sweep deletes it.
+STRIKE_LIMIT = 1
 STRIKE_WINDOW_SECONDS = 30 * 24 * 60 * 60
-BAN_SECONDS = 7 * 24 * 60 * 60
+BAN_SECONDS = 24 * 60 * 60
 
 # Offers that one wallet's SP address may have up across ALL accounts. The same
 # seed imported into several accounts passes the funding check in every one of
@@ -201,6 +204,33 @@ def suspended_for(strike_times: list, now: int) -> int:
 
 def can_fund(spendable: int, denom_sats: int) -> bool:
     return int(spendable) >= int(denom_sats) + FUNDING_MARGIN_SATS
+
+
+def can_fund_all(spendable: int, denoms) -> bool:
+    """True if the free coins cover EVERY one of these proposals at once, with one
+    margin for the lot. Proposals hold no coins, but only one of them can be matched
+    at a time with the same coins, and whoever matches the next finds the first has
+    already used them: a maker with 120k free who has 60k and 120k up is promising
+    180k (2026-12-01)."""
+    return int(spendable) >= sum(int(d) for d in denoms) + FUNDING_MARGIN_SATS
+
+
+def unfundable_offers(spendable: int, offers) -> list:
+    """The offers these free coins can no longer stand behind, oldest kept first.
+
+    Walks the maker's offers from the oldest and keeps each one while the running
+    total (plus the margin) is covered; every one after that is unfundable. With a
+    single offer this is exactly `not can_fund`, so nothing that held one proposal
+    changes; with several, the same coins are never counted twice."""
+    out = []
+    committed = 0
+    for o in sorted(offers, key=lambda o: (int(o.get("posted_at") or 0), str(o.get("id")))):
+        d = int(o["denom_sats"])
+        if int(spendable) >= committed + d + FUNDING_MARGIN_SATS:
+            committed += d
+        else:
+            out.append(o)
+    return out
 
 
 class RateLimiter:

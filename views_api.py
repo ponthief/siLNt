@@ -7670,6 +7670,15 @@ async def _tango_maker_can_fund(user_id: str, network: str, denom_sats: int) -> 
     return can_fund(sats_spendable(rows, reserved), denom_sats)
 
 
+async def _tango_maker_can_fund_all(user_id: str, network: str, denoms: list) -> bool:
+    from .crud import get_spendable_coin_rows
+    from .helpers.tangooffers import can_fund_all, sats_spendable
+
+    rows = await get_spendable_coin_rows(user_id, network)
+    reserved = await get_reserved_tango_outpoints(user_id)
+    return can_fund_all(sats_spendable(rows, reserved), denoms)
+
+
 async def _tango_check_board_proposal(
     uid: str, maker_id: str, connected: bool, wallet, data
 ) -> dict:
@@ -7859,15 +7868,14 @@ async def _take_down_unfundable_offers(user_id: str, network: str) -> int:
     Never raises: the accept or propose it follows has already succeeded.
     """
     from .crud import get_spendable_coin_rows, list_user_tango_offers
-    from .helpers.tangooffers import OUT_OF_COINS, can_fund, sats_spendable
+    from .helpers.tangooffers import OUT_OF_COINS, sats_spendable, unfundable_offers
 
     taken_down = 0
     try:
         rows = await get_spendable_coin_rows(user_id, network)
         spendable = sats_spendable(rows, await get_reserved_tango_outpoints(user_id))
-        for o in await list_user_tango_offers(user_id, network, int(time.time())):
-            if can_fund(spendable, int(o["denom_sats"])):
-                continue
+        mine = await list_user_tango_offers(user_id, network, int(time.time()))
+        for o in unfundable_offers(spendable, mine):
             await _close_tango_offer(o["id"], keep_round=None, reason=OUT_OF_COINS)
             taken_down += 1
     except Exception as e:
@@ -7888,7 +7896,7 @@ async def api_tango_proposals_at_risk(
     Reads only; nothing is reserved."""
     from .crud import get_spendable_coin_rows, list_user_tango_offers
     from .helpers.tango import outpoint_key
-    from .helpers.tangooffers import can_fund, sats_spendable
+    from .helpers.tangooffers import sats_spendable, unfundable_offers
 
     uid = key_info.wallet.user
     if not _board_list_limit.allow(uid):
@@ -7908,11 +7916,8 @@ async def api_tango_proposals_at_risk(
         if outpoint_key(r["txid"], r["vout"]) not in going
     ]
     spendable = sats_spendable(rows, await get_reserved_tango_outpoints(uid))
-    withdrawn = 0
-    for o in await list_user_tango_offers(uid, wallet.network, now):
-        if not can_fund(spendable, int(o["denom_sats"])):
-            withdrawn += 1
-    return {"withdrawn_proposals": withdrawn}
+    mine = await list_user_tango_offers(uid, wallet.network, now)
+    return {"withdrawn_proposals": len(unfundable_offers(spendable, mine))}
 
 
 @silnt_api_router.get("/api/v1/tango/offers")
@@ -7979,10 +7984,14 @@ async def api_tango_offers(
             )
             view["affordable"] = can_fund(spendable, int(o["denom_sats"]))
             others.append(view)
+    my_open = await list_user_tango_offers(uid, net, now)
     mine = [
         _offer_view(o, now, mine=True, waiting=waiting.get(o["id"], 0))
-        for o in await list_user_tango_offers(uid, net, now)
+        for o in my_open
     ]
+    # What is left to propose with once the proposals already up are counted: the
+    # same coins cannot stand behind 60k and 120k when there is 120k (2026-12-01).
+    committed = sum(int(o["denom_sats"]) for o in my_open)
     enabled = bool((await get_backend_config(net)).tango_board_enabled)
     refusal = await _board_refusal(uid, net, now)
     suspended = (
@@ -8008,7 +8017,7 @@ async def api_tango_offers(
         "denominations": list(board.DENOMINATIONS),
         # The ones this user could post, from the same sum as `affordable`.
         "affordable_denominations": [
-            d for d in board.DENOMINATIONS if can_fund(spendable, int(d))
+            d for d in board.DENOMINATIONS if can_fund(spendable - committed, int(d))
         ],
         "pieces": list(board.PIECES),
         "visibilities": list(board.VISIBILITIES),
@@ -8071,6 +8080,15 @@ async def api_tango_offer_post(
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
             detail="You already have that proposal up.",
+        )
+    # ...and the coins must stand behind this one AND the ones already up, together
+    # (2026-12-01: a user with 120k sats posted 60k and 120k).
+    if mine and not await _tango_maker_can_fund_all(
+        uid, wallet.network, [int(o["denom_sats"]) for o in mine] + [int(data.denom_sats)]
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Not enough coins for another proposal.",
         )
     # Counted on the wallet's address across ALL accounts: the same seed in
     # several accounts passes the funding check in each.
@@ -8183,14 +8201,13 @@ async def _after_strike(user_id: str, network: str, now: int) -> None:
             await delete_tango_offers_for_user_network(user_id, network)
             await _notify_tango(
                 user_id, "Banned from the Tango board",
-                "You held up Tango steps too often, so you are banned from the board. "
+                "A Tango step ran out of time, so you are banned from new Tango. "
                 "Open WhiSPa to see for how long.",
             )
         else:
             await _notify_tango(
                 user_id, "Tango strike",
-                "Holding up a Tango step is a strike. Enough of them ban you from "
-                "the board. Open WhiSPa to see where you stand.",
+                "A Tango step ran out of time. Open WhiSPa to see where you stand.",
             )
     except Exception as e:
         logger.warning(f"tango board: could not act on a strike for {user_id}: {e}")

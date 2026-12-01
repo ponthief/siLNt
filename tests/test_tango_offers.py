@@ -469,28 +469,75 @@ def test_a_board_proposal_gets_two_hours_and_an_answered_one_gets_a_step_window(
 
 
 def test_suspension_arithmetic():
-    """Three strikes in the window ban the user for BAN_SECONDS from the LATEST
-    one (2026-12-01); it used to be a pause until the oldest aged out."""
+    """One held-up step bans the user for BAN_SECONDS (a day) from the LATEST strike.
+    CHANGED 2026-12-01 ("let's drop 3 strikes"): it was three strikes in the window
+    and seven days. The counting is the same code, with the limit at one."""
     now = 1_000_000
     window, ban = board.STRIKE_WINDOW_SECONDS, board.BAN_SECONDS
-    assert ban == 7 * 24 * 3600 and board.STRIKE_LIMIT == 3
-    # Under the limit: free.
+    assert ban == 24 * 3600 and board.STRIKE_LIMIT == 1
+    # No strike: free.
     assert board.suspended_for([], now) == 0
-    assert board.suspended_for([now - 10, now - 20], now) == 0
-    # At the limit: seven days from the latest strike.
-    three = [now - 3600, now - 1800, now - 60]
-    assert board.suspended_for(three, now) == (now - 60) + ban - now
+    # One strike: a day from it, counting down.
+    assert board.suspended_for([now - 60], now) == (now - 60) + ban - now
     # Strikes outside the window do not count at all.
-    old = [now - window - 5, now - window - 50, now - 60]
-    assert board.suspended_for(old, now) == 0
+    assert board.suspended_for([now - window - 5], now) == 0
     # A strike that lands during a ban pushes it out rather than being free.
-    four = three + [now - 10]
-    assert board.suspended_for(four, now) == (now - 10) + ban - now
-    # The ban ends, and never goes negative; the strikes are still there, so one
-    # more is another ban.
+    two = [now - 3600, now - 10]
+    assert board.suspended_for(two, now) == (now - 10) + ban - now
+    # The ban ends, and never goes negative; the strike is still remembered, so
+    # the next held-up step is another ban.
     later = now + ban + 100
-    assert board.suspended_for(three, later) == 0
-    assert board.suspended_for(three + [later - 5], later) == (later - 5) + ban - later
+    assert board.suspended_for([now - 60], later) == 0
+    assert board.suspended_for([now - 60, later - 5], later) == (later - 5) + ban - later
+
+
+def test_one_wallet_cannot_stand_behind_two_proposals_it_cannot_fund_together():
+    """2026-12-01: a user with 120k sats posted a 60k and a 120k proposal. Proposals
+    hold no coins, but the same coins cannot back both."""
+    m = board.FUNDING_MARGIN_SATS
+    assert board.can_fund_all(180_000 + m, [60_000, 120_000]) is True
+    assert board.can_fund_all(120_000, [60_000, 120_000]) is False
+    assert board.can_fund_all(120_000 + m, [60_000, 120_000]) is False
+    # One proposal is exactly the old rule.
+    for spendable in (0, 59_999, 60_000, 60_000 + m - 1, 60_000 + m, 10**9):
+        assert board.can_fund_all(spendable, [60_000]) == board.can_fund(spendable, 60_000)
+
+
+def test_the_oldest_proposals_are_kept_and_the_ones_the_coins_cannot_cover_come_down():
+    m = board.FUNDING_MARGIN_SATS
+    offers = [
+        {"id": "b", "denom_sats": 120_000, "posted_at": 200},
+        {"id": "a", "denom_sats": 60_000, "posted_at": 100},
+    ]
+    # 120k free: the older 60k stays, the 120k comes down.
+    assert [o["id"] for o in board.unfundable_offers(120_000, offers)] == ["b"]
+    # Enough for both: nothing comes down.
+    assert board.unfundable_offers(180_000 + m, offers) == []
+    # Nothing free: both come down.
+    assert len(board.unfundable_offers(0, offers)) == 2
+    # One offer behaves exactly as `not can_fund` always did.
+    one = [{"id": "x", "denom_sats": 60_000, "posted_at": 1}]
+    for spendable in (0, 60_000, 60_000 + m - 1, 60_000 + m):
+        assert bool(board.unfundable_offers(spendable, one)) == (not board.can_fund(spendable, 60_000))
+
+
+def test_posting_the_second_proposal_checks_the_coins_against_both():
+    body = _fn(VIEWS, "api_tango_offer_post")
+    assert "_tango_maker_can_fund_all(" in body
+    assert "Not enough coins for another proposal." in body
+    # after the single-offer check and the duplicate check, before the write
+    assert body.index("_tango_maker_can_fund(") < body.index("_tango_maker_can_fund_all(") < body.index("create_tango_offer(")
+
+
+def test_the_listing_offers_only_the_amounts_left_after_the_proposals_already_up():
+    body = _fn(VIEWS, "api_tango_offers")
+    assert "committed = sum(" in body
+    assert "can_fund(spendable - committed" in body
+
+
+def test_taking_proposals_down_and_the_confirm_count_the_same_coins_once():
+    assert "unfundable_offers(" in _fn(VIEWS, "_take_down_unfundable_offers")
+    assert "unfundable_offers(" in _fn(VIEWS, "api_tango_proposals_at_risk")
 
 
 def test_a_held_up_step_is_a_strike_for_whoever_held_it_up():
@@ -519,7 +566,7 @@ def test_the_listing_hands_the_clients_the_numbers_for_the_warning():
 
 def test_the_confirm_asks_the_server_which_proposals_would_come_down():
     body = _fn(VIEWS, "api_tango_proposals_at_risk")
-    assert "can_fund(" in body and "withdrawn_proposals" in body
+    assert "unfundable_offers(" in body and "withdrawn_proposals" in body
     # The same sum as the act it warns about.
     assert "sats_spendable(" in body and "sats_spendable(" in _fn(VIEWS, "_take_down_unfundable_offers")
     # It reads and reserves nothing.
@@ -748,7 +795,8 @@ def test_the_listing_says_what_this_user_could_afford():
     assert "sats_spendable(" in body and "get_reserved_tango_outpoints(uid)" in body
     assert 'view["affordable"] = can_fund(spendable, int(o["denom_sats"]))' in body
     assert '"affordable_denominations"' in body
-    assert "can_fund(spendable, int(d))" in body
+    # CHANGED 2026-12-01: counted after the proposals already up.
+    assert "can_fund(spendable - committed, int(d))" in body
     # And it is the same test the propose and post paths use.
     assert board.can_fund(12_000, 60_000) is False
     assert board.can_fund(62_000, 60_000) is True
@@ -783,6 +831,7 @@ def _take_down_fn(spendable_rows, reserved, offers, closed):
         "list_user_tango_offers": list_user_tango_offers,
         "_close_tango_offer": _close_tango_offer,
         "OUT_OF_COINS": board.OUT_OF_COINS, "can_fund": board.can_fund,
+        "unfundable_offers": board.unfundable_offers,
         "sats_spendable": board.sats_spendable,
     }
     exec(src, ns)
@@ -791,6 +840,15 @@ def _take_down_fn(spendable_rows, reserved, offers, closed):
 
 def _coin(n, amount):
     return {"txid": f"{n:064x}", "vout": 0, "amount": amount}
+
+
+def test_two_proposals_that_the_coins_cannot_cover_together_lose_the_newer_one():
+    closed = []
+    offers = [{"id": "new", "denom_sats": 120_000, "posted_at": 200},
+              {"id": "old", "denom_sats": 60_000, "posted_at": 100}]
+    fn = _take_down_fn([_coin(1, 120_000)], set(), offers, closed)
+    assert run(fn("u1", "mainnet")) == 1
+    assert closed == [("new", None, "out of coins")]
 
 
 def test_an_offer_the_maker_can_no_longer_fund_is_taken_down():
