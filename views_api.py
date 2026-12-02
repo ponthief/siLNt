@@ -8005,7 +8005,9 @@ async def api_tango_offers(
         # Seconds until this user may TAKE an offer again, 0 if they may. Counted
         # by the server's clock like `suspended_for`.
         "take_suspended_for": await _taker_pause(uid, net, now),
-        "can_post": refusal is None,
+        # A strike ban is not "cannot post": a proposal to partners is still
+        # allowed, so the client words the ban itself from `suspended_for`.
+        "can_post": refusal is None or refusal.startswith("suspended:"),
         "answer_seconds": board.ANSWER_WINDOW_SECONDS,
         "step_seconds": board.STEP_WINDOW_SECONDS,
         # What a held-up step costs, for the warning the clients show. Numbers
@@ -8051,6 +8053,14 @@ async def api_tango_offer_post(
 
     now = int(time.time())
     refusal = await _board_refusal(uid, wallet.network, now)
+    # A strike ban does not reach a proposal made only to the user's partners:
+    # it is the board's strangers the ban is from. The operator's switch and
+    # ban still do (2026-12-02).
+    if (
+        refusal and refusal.startswith("suspended:")
+        and data.visibility == board.VISIBILITY_CONNECTIONS
+    ):
+        refusal = None
     if refusal and refusal.startswith("suspended:"):
         raise HTTPException(
             status_code=HTTPStatus.TOO_MANY_REQUESTS,
@@ -8195,10 +8205,12 @@ async def _after_strike(user_id: str, network: str, now: int) -> None:
 
     Never raises: it follows a strike that has already been written.
     """
-    from .crud import delete_tango_offers_for_user_network
+    from .crud import delete_public_tango_offers_for_user_network
     try:
         if await _board_ban(user_id, network, now):
-            await delete_tango_offers_for_user_network(user_id, network)
+            # Public proposals come down; ones made to partners stay (the ban is
+            # from strangers, and taking an offer is what it still refuses).
+            await delete_public_tango_offers_for_user_network(user_id, network)
             await _notify_tango(
                 user_id, "Banned from the Tango board",
                 "A Tango step ran out of time, so you are banned from new Tango. "

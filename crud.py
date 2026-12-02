@@ -4548,6 +4548,17 @@ async def delete_tango_offers_for_user_network(user_id: str, network: str) -> No
     )
 
 
+async def delete_public_tango_offers_for_user_network(user_id: str, network: str) -> None:
+    """Take down the offers a ban reaches: everything except the ones only this
+    user's connections can see. A ban from the board is a ban from strangers; a
+    proposal made to partners the user chose stays up (2026-12-02)."""
+    await db.execute(
+        "DELETE FROM silnt.tango_offers WHERE user_id = :uid AND network = :net "
+        "AND visibility <> 'connections'",
+        {"uid": user_id, "net": network},
+    )
+
+
 async def delete_tango_offers_for_user(user_id: str) -> None:
     await db.execute(
         "DELETE FROM silnt.tango_offers WHERE user_id = :uid", {"uid": user_id}

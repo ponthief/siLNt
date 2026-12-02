@@ -637,7 +637,29 @@ def test_enough_strikes_take_the_makers_offers_down():
     assert "record_board_strike" in body and "_after_strike(" in body
     after = _fn(VIEWS, "_after_strike")
     assert "_board_ban(" in after
-    assert "delete_tango_offers_for_user_network(user_id, network)" in after
+    # Only the PUBLIC ones: a proposal made to the maker's partners stays up.
+    assert "delete_public_tango_offers_for_user_network(user_id, network)" in after
+    assert "delete_tango_offers_for_user_network(" not in after
+
+
+def test_a_ban_takes_down_public_proposals_and_leaves_ones_made_to_partners():
+    ns, db = _crud()
+    pub = _post(ns, "u1", vis="anyone")
+    priv = _post(ns, "u1", vis="connections")
+    other = _post(ns, "u2", vis="anyone")
+    run(ns["delete_public_tango_offers_for_user_network"]("u1", "mainnet"))
+    left = {r["id"] for r in db.c.execute("SELECT id FROM silnt.tango_offers").fetchall()}
+    assert left == {priv["id"], other["id"]} and pub["id"] not in left
+
+
+def test_a_strike_ban_does_not_stop_a_proposal_to_partners_but_the_operator_still_can():
+    post = _fn(VIEWS, "api_tango_offer_post")
+    assert "board.VISIBILITY_CONNECTIONS" in post
+    # The skip is for the suspension only; the switch and the operator's ban are
+    # other refusals and are not cleared by it.
+    assert post.index("board.VISIBILITY_CONNECTIONS") < post.index("_banned_line(")
+    listing = _fn(VIEWS, "api_tango_offers")
+    assert 'refusal.startswith("suspended:")' in listing
 
 
 def test_posting_refuses_a_switched_off_board_a_ban_a_suspension_and_a_crowded_address():
