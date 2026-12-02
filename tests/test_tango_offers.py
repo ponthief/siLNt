@@ -624,7 +624,7 @@ def test_the_operator_sees_every_open_offer_on_every_network():
 
 def test_the_sweep_strikes_only_a_proposal_that_ran_out_unanswered():
     body = _fn(VIEWS, "run_tango_sweep")
-    assert 'unanswered = bool(rnd.offer_id) and rnd.status == "PROPOSED"' in body
+    assert 'unanswered = _board_strikes(rnd) and rnd.status == "PROPOSED"' in body
     # Read BEFORE the status is changed, or every expired round would read
     # CANCELLED and none would ever be struck.
     assert body.index("unanswered =") < body.index('status="CANCELLED"')
@@ -953,11 +953,11 @@ def test_a_taker_is_struck_only_for_abandoning_after_the_match():
     cancel = _fn(VIEWS, "api_tango_cancel")
     # Board round, ACCEPTED (the maker has matched), and the canceller is the
     # taker (A). Read BEFORE the status changes.
-    assert 'abandoned = bool(rnd.offer_id) and rnd.status == "ACCEPTED" and role == "a"' in cancel
+    assert 'abandoned = _board_strikes(rnd) and rnd.status == "ACCEPTED" and role == "a"' in cancel
     assert cancel.index("abandoned =") < cancel.index('status="CANCELLED"')
     assert "_strike_board_taker(rnd.a_user_id" in cancel
     sweep = _fn(VIEWS, "run_tango_sweep")
-    assert 'ghosted = bool(rnd.offer_id) and rnd.status == "ACCEPTED"' in sweep
+    assert 'ghosted = _board_strikes(rnd) and rnd.status == "ACCEPTED"' in sweep
     assert sweep.index("ghosted =") < sweep.index('status="CANCELLED"')
     assert "_strike_board_taker(rnd.a_user_id, rnd.network, now)" in sweep
     assert "delete_old_taker_strikes" in sweep
@@ -975,6 +975,34 @@ def test_a_paused_taker_cannot_take_and_is_told_how_long():
     assert '"take_suspended_for": await _taker_pause(uid, net, now)' in _fn(VIEWS, "api_tango_offers")
     # The same limit and window as the maker's, by the same arithmetic.
     assert "_board_ban(" in _fn(VIEWS, "_taker_pause")
+
+
+def test_only_a_round_from_a_public_proposal_can_strike_anybody():
+    from types import SimpleNamespace as R
+    src = _fn(VIEWS, "_board_strikes")
+    assert "rnd.offer_public is True" in src
+    # Every place a strike is decided goes through it: none tests offer_id alone.
+    for name in ("run_tango_sweep", "api_tango_cancel"):
+        body = _fn(VIEWS, name)
+        assert "bool(rnd.offer_id) and rnd.status" not in body, name
+    assert "stalled = _board_strikes(rnd)" in _fn(VIEWS, "run_tango_sweep")
+    # Written at propose, from the offer's own visibility.
+    assert 'offer_public=(offer["visibility"] == "anyone") if offer else None' in _fn(VIEWS, "api_tango_propose")
+    # Unknown (a round from before the column) is not public: it strikes nobody.
+    ns_ = {}
+    exec(src, {"bool": bool}, ns_)
+    f = ns_["_board_strikes"]
+    assert f(R(offer_id="o", offer_public=True)) is True
+    assert f(R(offer_id="o", offer_public=False)) is False
+    assert f(R(offer_id="o", offer_public=None)) is False
+    assert f(R(offer_id=None, offer_public=True)) is False
+
+
+def test_the_round_remembers_whether_its_proposal_was_public():
+    body = MIG[MIG.index("async def m050_tango_round_offer_public"):]
+    assert "offer_public BOOLEAN" in body
+    assert "JOIN silnt.tango_offers" in body
+    assert "offer_public" in CRUD and ":offer_public" in CRUD
 
 
 def test_the_taker_strike_table_exists_and_goes_with_the_account():

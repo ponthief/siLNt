@@ -1622,3 +1622,31 @@ async def m049_tango_taker_strikes(db):
         "CREATE INDEX IF NOT EXISTS idx_tango_taker_strikes_user "
         "ON silnt.tango_taker_strikes (user_id, network, struck_at);"
     )
+
+
+async def m050_tango_round_offer_public(db):
+    """Whether the board proposal a round answers was PUBLIC.
+
+    Strikes exist for strangers: somebody who lets a step run out on a round with
+    a person they met on the board. A proposal made to the maker's partners has
+    no strangers in it, so its rounds carry no strike (2026-12-02) - and by the
+    time a round runs out the offer is long deleted, so the answer has to live on
+    the round. Written at propose; NULL means unknown and is treated as not
+    public, so a round that predates this strikes nobody.
+
+    Rounds whose offer is still up are filled in from it.
+    """
+    await db.execute(
+        "ALTER TABLE silnt.tango_rounds ADD COLUMN IF NOT EXISTS offer_public BOOLEAN"
+    )
+    rows = await db.fetchall(
+        "SELECT r.id AS rid, o.visibility AS vis FROM silnt.tango_rounds r "
+        "JOIN silnt.tango_offers o ON o.id = r.offer_id "
+        "WHERE r.offer_public IS NULL"
+    )
+    for row in rows:
+        await db.execute(
+            "UPDATE silnt.tango_rounds SET offer_public = :p WHERE id = :id",
+            {"p": row["vis"] == "anyone", "id": row["rid"]},
+        )
+

@@ -861,6 +861,9 @@ class TangoRound(BaseModel):
     expires_at: Optional[int] = None
     # The board offer this round answers, or None for one made the ordinary way.
     offer_id: Optional[str] = None
+    # Whether that offer was public. Only a public one can strike anybody; None
+    # (a round from before this was recorded) reads as not public.
+    offer_public: Optional[bool] = None
 
 
 class CancelTangoData(BaseModel):

@@ -7009,6 +7009,7 @@ async def api_tango_propose(
         a_payout=a_payout,
         payout_sp_address=payout_addr or None,
         offer_id=offer["id"] if offer else None,
+        offer_public=(offer["visibility"] == "anyone") if offer else None,
     )
     await _notify_tango(
         partner.id, "Tango proposal", "Someone has sent you a Tango proposal. Open WhiSPa to look."
@@ -7556,7 +7557,7 @@ async def api_tango_cancel(
     # abandonment the board's taker strikes exist for. Read before the status
     # changes. Before the match it is free, and after the taker has approved it
     # is the way out of a maker who has stopped answering.
-    abandoned = bool(rnd.offer_id) and rnd.status == "ACCEPTED" and role == "a"
+    abandoned = _board_strikes(rnd) and rnd.status == "ACCEPTED" and role == "a"
     updated = await update_tango_round(
         rid, status="CANCELLED", reject_reason=cancelled_by(role)
     )
@@ -8148,6 +8149,16 @@ async def api_tango_offer_withdraw(
     return {"withdrawn": True, "proposals_cancelled": cancelled}
 
 
+def _board_strikes(rnd) -> bool:
+    """Whether a held-up step on this round is a strike at all.
+
+    Only a round that answers a PUBLIC board proposal: strikes are for strangers,
+    and a proposal made to the maker's partners has none in it (2026-12-02). A
+    round from before `offer_public` was recorded reads as not public.
+    """
+    return bool(rnd.offer_id) and rnd.offer_public is True
+
+
 async def _strike_board_maker(user_id: str, network: str, now: int) -> None:
     """A proposal against this user's offer ran out unanswered.
 
@@ -8360,13 +8371,13 @@ async def run_tango_sweep() -> dict:
         try:
             # A board proposal that ran out still PROPOSED was never answered.
             # Read before the status changes below.
-            unanswered = bool(rnd.offer_id) and rnd.status == "PROPOSED"
+            unanswered = _board_strikes(rnd) and rnd.status == "PROPOSED"
             # And one that ran out in ACCEPTED was never approved by its taker,
             # with the maker's coins locked meanwhile.
-            ghosted = bool(rnd.offer_id) and rnd.status == "ACCEPTED"
+            ghosted = _board_strikes(rnd) and rnd.status == "ACCEPTED"
             # And one that ran out in A_SIGNED was never completed by the maker,
             # with the taker's coins locked meanwhile (2026-12-01).
-            stalled = bool(rnd.offer_id) and rnd.status == "A_SIGNED"
+            stalled = _board_strikes(rnd) and rnd.status == "A_SIGNED"
             await update_tango_round(
                 rnd.id, status="CANCELLED", reject_reason=EXPIRED
             )

@@ -4072,6 +4072,7 @@ async def create_tango_round(
     a_payout: bool = False,
     payout_sp_address: Optional[str] = None,
     offer_id: Optional[str] = None,
+    offer_public: Optional[bool] = None,
 ) -> TangoRound:
     rid = urlsafe_short_hash()
     await db.execute(
@@ -4080,12 +4081,12 @@ async def create_tango_round(
             (id, status, network,
              a_user_id, a_username, a_wallet_id, b_user_id, b_username,
              denom_sats, fee_rate, pieces, a_in_sats, a_inputs, expires_at,
-             a_payout, payout_sp_address, offer_id)
+             a_payout, payout_sp_address, offer_id, offer_public)
         VALUES
             (:id, 'PROPOSED', :network,
              :a_user_id, :a_username, :a_wallet_id, :b_user_id, :b_username,
              :denom_sats, :fee_rate, :pieces, :a_in_sats, :a_inputs,
-             :expires_at, :a_payout, :payout_sp_address, :offer_id)
+             :expires_at, :a_payout, :payout_sp_address, :offer_id, :offer_public)
         """,
         {
             "id": rid,
@@ -4104,6 +4105,7 @@ async def create_tango_round(
             "a_payout": bool(a_payout),
             "payout_sp_address": payout_sp_address,
             "offer_id": offer_id,
+            "offer_public": offer_public,
         },
     )
     return await get_tango_round(rid)
