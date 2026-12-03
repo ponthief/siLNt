@@ -238,6 +238,14 @@ header.hero { padding: 56px 0 60px; border-bottom: 1px solid var(--border); }
 .dl-card h3 { font-size: 20px; font-weight: 600; }
 .dl-card p { font-size: 13.5px; color: var(--dim); }
 .dl-card .btn { justify-content: center; }
+/* The install strip: full width, above the APK cards, because installing the
+   web app is the way most people will use the wallet. */
+.dl-install { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding: 26px 28px; }
+.dl-install h3 { font-size: 26px; margin: 4px 0 6px; }
+.dl-install p { max-width: 460px; }
+.dl-install-act { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.dl-install-act .btn { min-width: 220px; }
+@media (max-width: 600px) { .dl-install-act, .dl-install-act .btn { width: 100%; } }
 .dl-meta { font-family: var(--mono); font-size: 11px; color: var(--faint); }
 /* "signet.whispawallet.com" is one unbreakable token ~175px wide, which sets
    the card's min-content and pushed the whole grid past a 320px screen. Below
