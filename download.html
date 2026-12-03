@@ -4,11 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Download WhiSPa Wallet — Android and web</title>
-<meta name="description" content="Download WhiSPa Wallet: mainnet and Signet Android builds, or the Signet web app. Verify the download, then make your first Silent Payment.">
+<meta name="description" content="Download WhiSPa Wallet: mainnet and Signet Android builds, or the web app. Verify the download, then make your first Silent Payment.">
 <link rel="icon" type="image/png" href="whispa-mark.png">
 <link rel="apple-touch-icon" href="whispa-icon-180.png">
 <meta property="og:title" content="Download WhiSPa Wallet — Android and web">
-<meta property="og:description" content="Download WhiSPa Wallet: mainnet and Signet Android builds, or the Signet web app. Verify the download, then make your first Silent Payment.">
+<meta property="og:description" content="Download WhiSPa Wallet: mainnet and Signet Android builds, or the web app. Verify the download, then make your first Silent Payment.">
 <meta property="og:image" content="whispa-og.png">
 <meta property="og:type" content="website">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -80,18 +80,20 @@
       <div class="dl-meta"><a href="#verify">Verify this download →</a></div>
     </div>
     <div class="dl-card web">
-      <div class="dl-net">Browser · Signet</div>
+      <div class="dl-net">Browser · Mainnet</div>
       <h3>Web app</h3>
-      <p>No install at all. The same wallet in a tab — keys stay encrypted in that browser, not on the server.</p>
-      <a class="btn btn-ghost" href="https://signet.whispawallet.com"><span class="dl-host">Open signet.whispawallet.com</span><span class="dl-host-short">Open the web app</span> <span class="arrow">→</span></a>
-      <div class="dl-meta">Signet only · nothing to sideload</div>
+      <p>No APK. Sign in with your WhiSPa account in a tab, or install it to your home screen. Keys stay encrypted in that browser, not on the server. New accounts are made in the Android app.</p>
+      <a class="btn btn-ghost" href="https://whispawallet.com/"><span class="dl-host">Open whispawallet.com</span><span class="dl-host-short">Open the web app</span> <span class="arrow">→</span></a>
+      <div class="dl-meta">Mainnet · <a href="#install-web">Install it →</a></div>
+      <div class="dl-meta">Test network: <a href="https://signet.whispawallet.com">signet web app</a></div>
     </div>
   </div>
 
   <div class="panel-note">
     <p><strong>Check it before you install:</strong> both APKs are covered by a signed <code>SHA256SUMS</code> file. Three commands confirm the build is ours and reached you intact — <a href="#verify">how to verify a download →</a></p>
     <p><strong>Installing the APK:</strong> Android blocks apps from outside the Play Store — when you open the file, allow installs from your browser, then continue.</p>
-    <p><strong>Using more than one:</strong> your account is the same everywhere, but your keys are not — they're generated on the device you're using and stay there, in the phone's keystore or encrypted in that browser. The server never holds anything that can spend, so a second device (or the browser, after the app) starts empty until you <strong>import your seed phrase</strong> there.</p>
+    <p id="install-web"><strong>Installing the web app:</strong> open whispawallet.com, then in Chrome or Edge use the install icon in the address bar; on an iPhone use Safari, <em>Share → Add to Home Screen</em>. It runs in its own window. An installed copy keeps its own storage, separate from the browser tab, so it starts empty until you restore a backup file or import your seed phrase there. Nothing is cached for offline use.</p>
+        <p><strong>Using more than one:</strong> your account is the same everywhere, but your keys are not — they're generated on the device you're using and stay there, in the phone's keystore or encrypted in that browser. The server never holds anything that can spend, so a second device (or the browser, after the app) starts empty until you <strong>import your seed phrase</strong> there.</p>
   </div>
 </section>
 
