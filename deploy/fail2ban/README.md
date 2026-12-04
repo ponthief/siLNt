@@ -60,6 +60,14 @@ directory traversal, and two endpoints of other products that were asked of
 this instance), answered 400–405. Three consecutive hits in an hour is a day's
 ban, doubling on each repeat up to four weeks.
 
+Two patterns were added on 2026-12-04, after an address made three anonymous
+accounts and was banned for none of it (its requests were 401s on core paths,
+which none of the above is): a request with **`usr=<32 hex>` in the URL** that is
+refused (neither client sends one), and **`POST /api/v1/account`** at any status
+(core's account creation; a 200 is the account having been made). The second only
+appears in this log if Caddy forwarded it, so it is the second line of defence:
+the first is the 404 in `CADDY-notes.md` in the app repo.
+
 It is **not** "ban anything that 404s". A 404 is ordinary here: the clients ask
 about a coin the scan has not found yet and are answered 404 by design, and a
 stale cached client calls routes that have moved. A volume rule would ban those

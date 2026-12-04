@@ -135,6 +135,49 @@ def test_an_ipv6_client_is_banned_as_itself_not_as_itself_plus_the_port():
     assert hit(line) == "2a09:bac5:79:299b::425:4d"
 
 
+ATTACKER = "147.90.107.106"
+USR = "6cd0a2ff221c410eaaf28f84f3f91f8d"
+
+# Verbatim from the instance, 2026-12-04: every one of these is refused and none
+# of them is a path the older patterns knew, which is why nothing was banned.
+USR_LINES = [
+    f'2026-12-04 04:28:06.93 | INFO | {ATTACKER}:0 - "GET /admin/api/v1/settings?usr={USR} HTTP/1.1" 401',
+    f'2026-12-04 04:28:07.10 | INFO | {ATTACKER}:0 - "GET /api/v1/extension/all?usr={USR} HTTP/1.1" 401',
+    f'2026-12-04 04:28:07.31 | INFO | {ATTACKER}:0 - "GET /api/v1/payments/all/paginated?usr={USR} HTTP/1.1" 401',
+    f'2026-12-04 04:28:07.59 | INFO | {ATTACKER}:0 - "GET /users/api/v1/user?usr={USR} HTTP/1.1" 401',
+    f'2026-12-04 04:28:27.46 | INFO | {ATTACKER}:0 - "POST /api/v1/wallets?usr={USR} HTTP/1.1" 405',
+    f'2026-12-04 03:36:14.42 | INFO | {ATTACKER}:0 - "GET /api/v1/wallets?usr={USR} HTTP/1.1" 401',
+]
+
+
+def test_the_2026_12_04_probe_lines_are_attributed_to_their_sender():
+    for line in USR_LINES:
+        assert hit(line) == ATTACKER, line
+    assert hit(req(f"/api/v1/wallets?x=1&usr={USR}", status=401)) == "198.51.100.7"
+
+
+def test_a_usr_request_that_was_served_is_not_counted():
+    # The operator opening the native page with a usr link gets a 200 or a
+    # redirect; only a REFUSED one is a probe.
+    for status in (200, 302, 307):
+        assert hit(req(f"/wallet?usr={USR}", status=status)) is None, status
+    # and a parameter that merely ends in usr, or is not an id, is not one
+    assert hit(req(f"/api/v1/wallets?xusr={USR}", status=401)) is None
+    assert hit(req("/api/v1/wallets?usr=abc", status=401)) is None
+
+
+def test_core_account_creation_is_matched_whatever_the_answer():
+    for status in (200, 201, 403, 404, 405, 422):
+        assert hit(req("/api/v1/account", method="POST", status=status, ip=ATTACKER)) == ATTACKER, status
+    assert hit(req("/api/v1/account/?x=1", method="POST", status=200)) == "198.51.100.7"
+    assert hit(req("/api/v1/account", method="POST", status=200, ip="2001:db8::1")) == "2001:db8::1"
+    # Our own endpoint of a similar name is under /siLNt and is not it, nor is
+    # a GET of the path, nor a longer path.
+    assert hit(req("/siLNt/api/v1/account/close", method="POST", status=200)) is None
+    assert hit(req("/api/v1/account", method="GET", status=200)) is None
+    assert hit(req("/api/v1/accounts", method="POST", status=200)) is None
+
+
 def test_a_probe_that_was_actually_served_is_not_counted():
     # A 200 or a redirect is not a failed probe: whatever answered it was ours.
     for status in (200, 204, 301, 302, 500):
