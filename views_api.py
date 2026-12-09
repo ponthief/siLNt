@@ -8052,6 +8052,16 @@ async def api_tango_offer_post(
     except ValueError as e:
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=str(e))
 
+    # A proposal to partners needs a partner to see it (2026-12-09). Asked on this
+    # network, where a connection is scoped, and before anything that counts.
+    if data.visibility == board.VISIBILITY_CONNECTIONS and not (
+        await list_accepted_contact_user_ids(uid, wallet.network)
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail="Add Partners first.",
+        )
+
     now = int(time.time())
     refusal = await _board_refusal(uid, wallet.network, now)
     # A strike ban does not reach a proposal made only to the user's partners:

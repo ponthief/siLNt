@@ -917,6 +917,19 @@ def test_posting_without_coins_says_so_before_it_says_duplicate():
     assert body.index("_tango_maker_can_fund") < body.index("You already have that proposal up.")
 
 
+def test_a_proposal_to_partners_needs_a_partner():
+    """2026-12-09: with nobody added, a partners-only proposal is refused (the
+    clients disable that choice; the server is the authority)."""
+    body = _fn(VIEWS, "api_tango_offer_post")
+    assert "Add Partners first." in body
+    guard = body[body.index("VISIBILITY_CONNECTIONS and not"):body.index("Add Partners first.")]
+    assert "list_accepted_contact_user_ids(uid, wallet.network)" in guard
+    # Before the limiter and the board's refusals, which would answer another question.
+    assert body.index("Add Partners first.") < body.index("_board_refusal(")
+    # A public proposal is not asked about partners at all.
+    assert "VISIBILITY_ANYONE" not in guard
+
+
 # ── a taker who backs out after the maker matched (2026-11-29) ───────────────
 
 
