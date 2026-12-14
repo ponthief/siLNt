@@ -22,6 +22,10 @@ from .helpers.scan import (
 )
 from .helpers.address_resolver import bip353_resolve
 from .helpers.bip321 import client_resolve_shape, sp_from_uri, sp_uri
+from .helpers.textlimits import (
+    EMAIL_MAX, LABEL_MAX, MEMO_MAX, PARTNER_LABEL_MAX,
+    USERNAME_MAX, WALLET_TITLE_MAX, too_long,
+)
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, Cookie
 from lnbits.core.models import WalletTypeInfo
 from lnbits.decorators import require_admin_key, require_invoice_key
@@ -226,6 +230,7 @@ from .crud import (
     set_payjoin_contact_label,
     get_payjoin_contact_labels,
     create_sp_contact,
+    contact_value_problem,
     list_sp_contacts,
     sp_addresses_in_use,
     update_sp_contact_value,
@@ -408,6 +413,11 @@ async def api_wallet_retrieve(
 async def api_wallet_create(
     data: CreateWallet, key_info: WalletTypeInfo = Depends(require_trusted_device)
 ) -> dict:
+    # A title is the one free-text field of a new wallet. Refused rather than cut:
+    # a wallet renamed behind the person's back is a wallet they cannot find.
+    problem = too_long("A wallet name", data.title, WALLET_TITLE_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
     try:
         wallet_id = urlsafe_short_hash()
 
@@ -578,6 +588,11 @@ async def api_wallet_update(
             if validated_height is not None:
                 await update_last_height(wallet.id, int(data.last_height))
         if data.title is not None and data.title != wallet.title:
+            # Only a CHANGED title is held to the limit: a wallet named before
+            # there was one must stay editable without being renamed.
+            problem = too_long("A wallet name", data.title, WALLET_TITLE_MAX)
+            if problem:
+                raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
             await update_title(wallet.id, data.title)
         if data.balance is not None and data.balance != wallet.balance:
             await update_balance(wallet.id, data.balance)
@@ -840,6 +855,9 @@ async def api_save_generated_wallet_address(
             status_code=HTTPStatus.CONFLICT,
             detail="This address is already saved on this wallet. Generate a new one.",
         )
+    problem = too_long("A label", data.label, LABEL_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
     # Determine the label_index — trust server, not stale client state.
     label_index = data.label_index
     # A saved labeled address MUST land on an always-scanned index, or it would
@@ -2295,7 +2313,7 @@ async def api_send_invite(
     email is used only to send this one message — it is not stored.
     """
     email = (data.email or "").strip().lower()
-    if not _INVITE_EMAIL_RE.match(email) or len(email) > 254:
+    if not _INVITE_EMAIL_RE.match(email) or len(email) > EMAIL_MAX:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail="Enter a valid email address.",
@@ -2364,6 +2382,9 @@ async def api_update_utxo_label(
     data: UpdateUtxoLabel,
     key_info: WalletTypeInfo = Depends(require_trusted_device),
 ):
+    problem = too_long("A label", data.label, LABEL_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
      # Verify the caller owns the target wallet
     wallet = await get_silnt_wallet(data.wallet_id)
     if not wallet or wallet.user != key_info.wallet.user:
@@ -2408,6 +2429,9 @@ async def api_update_address_label(
         raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Address does not belong to this wallet.")
 
     new_label = (data.label or "").strip() or None
+    problem = too_long("A label", new_label, LABEL_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
 
     await update_address_label(addr_id, new_label)
 
@@ -4048,6 +4072,9 @@ async def api_payjoin_import_descriptor(
     key_info: WalletTypeInfo = Depends(require_trusted_device),
 ):
     network = data.network
+    problem = too_long("A label", data.label, LABEL_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
     try:
         d = await create_payjoin_descriptor(
             user_id=key_info.wallet.user, descriptor=data.descriptor,
@@ -4143,6 +4170,14 @@ async def api_payjoin_contact_request(
     username = (data.username or "").strip().lower()
     if not username:
         raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail="Enter a username.")
+    # No account here has a longer name (registration refuses it), so this tells
+    # nobody anything about who exists: it only stops a pasted essay reaching the
+    # lookup and the log.
+    if len(username) > USERNAME_MAX:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=f"A username can be up to {USERNAME_MAX} characters.",
+        )
 
     target = await get_account_by_username(username)
     target_id = target.id if target else None
@@ -4414,6 +4449,9 @@ async def api_payjoin_contact_label(
     uid = key_info.wallet.user
     if not c or uid not in (c.requester_user_id, c.target_user_id):
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="Not found.")
+    problem = too_long("A label", data.label, PARTNER_LABEL_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
     await set_payjoin_contact_label(cid, uid, data.label or "")
     return {"status": "ok"}
 
@@ -4463,6 +4501,9 @@ async def api_payjoin_create_invoice(
     """A (payee) creates a directed invoice for payer B. A picks their receiving
     wallet + one contributed input + B (from the dropdown) + amount/memo."""
     payee_uid = key_info.wallet.user
+    problem = too_long("A memo", data.memo, MEMO_MAX)
+    if problem:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=problem)
 
     # A's receiving wallet
     rd = await get_payjoin_descriptor(data.receiver_descriptor_id)
@@ -4860,6 +4901,9 @@ async def api_sp_contacts_update(
     try:
         if data.value is not None:
             value = (data.value or "").strip()
+            problem = contact_value_problem(value)
+            if problem:
+                raise ValueError(problem)
             # Same shapes create accepts: a BitMail name or an SP address.
             if "@" in value:
                 user, _, domain = value.partition("@")

@@ -3449,7 +3449,7 @@ def _classify_recipient(value: str) -> str:
 # The longest name a contact may be given, as both clients' fields already cap
 # it. It is what keeps an SP address out of the name column: an address is over
 # a hundred characters, so "label = the address" cannot pass.
-CONTACT_LABEL_MAX = 40
+CONTACT_LABEL_MAX = 40       # == textlimits.PARTNER_LABEL_MAX, pinned by tests/test_text_limits.py
 
 
 def contact_label_problem(kind: str, label: str) -> Optional[str]:
@@ -3460,13 +3460,27 @@ def contact_label_problem(kind: str, label: str) -> Optional[str]:
     the contact list as the name. A BitMail is short and readable, so it may
     still stand in for its own name.
     """
-    if kind != "sp":
-        return None
     label = (label or "").strip()
-    if not label:
-        return "Give this address a name."
+    # The limit holds for either kind. A BitMail may leave the name out (it
+    # stands in for itself), but one that IS given is not allowed to be a page.
     if len(label) > CONTACT_LABEL_MAX:
         return f"A name can be up to {CONTACT_LABEL_MAX} characters."
+    if kind != "sp":
+        return None
+    if not label:
+        return "Give this address a name."
+    return None
+
+
+# What a contact's recipient may be, at the longest: an SP address is about 120
+# characters and a BitMail is name@domain, a domain being at most 253. The shape
+# is checked by the routes; this is the ceiling that keeps a pasted page out.
+CONTACT_VALUE_MAX = 320      # == textlimits.CONTACT_VALUE_MAX, pinned by tests/test_text_limits.py
+
+
+def contact_value_problem(value: str) -> Optional[str]:
+    if len((value or "").strip()) > CONTACT_VALUE_MAX:
+        return f"A recipient can be up to {CONTACT_VALUE_MAX} characters."
     return None
 
 # base64("Salted__"): what AESCipher output starts with, and the only reason a
@@ -3528,6 +3542,9 @@ async def create_sp_contact(
     value = (value or "").strip()
     if not value:
         raise ValueError("Recipient is required.")
+    problem = contact_value_problem(value)
+    if problem:
+        raise ValueError(problem)
     kind = _classify_recipient(value)
     problem = contact_label_problem(kind, label)
     if problem:

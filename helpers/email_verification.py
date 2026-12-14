@@ -290,9 +290,9 @@ async def start_registration(
     username = data.username.strip()
     email    = data.email.strip().lower()
 
-    if len(username) < 3 or len(username) > 32:
+    if len(username) < 3 or len(username) > 32:       # 32 = textlimits.USERNAME_MAX
         raise HTTPException(HTTPStatus.BAD_REQUEST, "Username must be 3–32 chars.")
-    if "@" not in email:
+    if "@" not in email or len(email) > 254:      # 254 = textlimits.EMAIL_MAX
         raise HTTPException(HTTPStatus.BAD_REQUEST, "Invalid email.")
     if len(data.password) < 8:
         raise HTTPException(HTTPStatus.BAD_REQUEST, "Password too short (min 8).")
