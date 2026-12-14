@@ -3445,6 +3445,30 @@ def _classify_recipient(value: str) -> str:
     """'bitmail' if it's a name@domain, else 'sp' (raw SP address)."""
     return "bitmail" if "@" in (value or "") else "sp"
 
+
+# The longest name a contact may be given, as both clients' fields already cap
+# it. It is what keeps an SP address out of the name column: an address is over
+# a hundred characters, so "label = the address" cannot pass.
+CONTACT_LABEL_MAX = 40
+
+
+def contact_label_problem(kind: str, label: str) -> Optional[str]:
+    """Why this name cannot go on an SP address, or None.
+
+    An SP address needs a name of its own (2026-12-14): with none, the address
+    was saved as its own label, and a hundred unbroken characters came back in
+    the contact list as the name. A BitMail is short and readable, so it may
+    still stand in for its own name.
+    """
+    if kind != "sp":
+        return None
+    label = (label or "").strip()
+    if not label:
+        return "Give this address a name."
+    if len(label) > CONTACT_LABEL_MAX:
+        return f"A name can be up to {CONTACT_LABEL_MAX} characters."
+    return None
+
 # base64("Salted__"): what AESCipher output starts with, and the only reason a
 # stored contact value can ever be mistaken for an address.
 _CIPHERTEXT_PREFIX = "U2FsdGVk"
@@ -3504,8 +3528,11 @@ async def create_sp_contact(
     value = (value or "").strip()
     if not value:
         raise ValueError("Recipient is required.")
-    label = (label or "").strip() or value
     kind = _classify_recipient(value)
+    problem = contact_label_problem(kind, label)
+    if problem:
+        raise ValueError(problem)
+    label = (label or "").strip() or value
     vhash = _spc_hash(value)
     # Dedup within the same user AND network — the same recipient can legitimately
     # be saved on more than one network, so it's not a cross-network duplicate.
@@ -3653,6 +3680,13 @@ async def list_sp_contacts(user_id: str, network: str) -> list:
 
 async def update_sp_contact_label(cid: str, user_id: str, label: str) -> None:
     label = (label or "").strip()
+    row = await db.fetchone(
+        "SELECT kind FROM silnt.sp_contacts WHERE id = :cid AND user_id = :uid",
+        {"cid": cid, "uid": user_id},
+    )
+    problem = contact_label_problem(row["kind"] if row else "", label)
+    if problem:
+        raise ValueError(problem)
     # Same uniqueness rule as create: a rename can't collide with another
     # contact's name in the same user+network address book.
     clash = await db.fetchone(

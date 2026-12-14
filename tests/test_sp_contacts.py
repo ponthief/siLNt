@@ -624,3 +624,53 @@ def test_the_migration_leaves_v2_rows_alone_and_moves_only_legacy_ones(tmp_path)
         assert not db.updates
     finally:
         ns["_restore"]()
+
+
+# ── An SP address needs a name of its own (2026-12-14) ───────────────────────
+#
+# Reported from the web: a contact removed from the list stayed in the recipient
+# field, was saved again with no name, and the address became its own label,
+# which came back as a hundred unbroken characters in the Manage list.
+
+
+def _label_rule():
+    src = (ROOT / "crud.py").read_text()
+    at = src.index("CONTACT_LABEL_MAX = ")
+    end = src.index("\n# base64(\"Salted__\")")
+    ns = {"Optional": __import__("typing").Optional}
+    exec(src[at:end], ns)
+    return ns["contact_label_problem"], ns["CONTACT_LABEL_MAX"]
+
+
+def test_an_sp_address_cannot_be_saved_without_a_name():
+    problem, _ = _label_rule()
+    assert problem("sp", "") == "Give this address a name."
+    assert problem("sp", "   ") == "Give this address a name."
+    assert problem("sp", None) == "Give this address a name."
+    assert problem("sp", "Alice") is None
+
+
+def test_an_address_is_too_long_to_be_its_own_name():
+    problem, limit = _label_rule()
+    address = "sp1q" + "q" * 110
+    assert len(address) > limit
+    assert problem("sp", address)
+    assert problem("sp", "x" * limit) is None
+    assert problem("sp", "x" * (limit + 1))
+
+
+def test_a_bitmail_may_still_stand_in_for_its_own_name():
+    problem, _ = _label_rule()
+    assert problem("bitmail", "") is None
+    assert problem("bitmail", "alice@example.com") is None
+
+
+def test_create_and_rename_both_ask():
+    src = (ROOT / "crud.py").read_text()
+    for fn in ("create_sp_contact", "update_sp_contact_label"):
+        start = src.index(f"async def {fn}(")
+        body = src[start: src.index("\nasync def ", start + 10)]
+        assert "contact_label_problem(" in body, fn
+    # The address is no longer what an empty name falls back to for an SP contact.
+    create = src[src.index("async def create_sp_contact("):]
+    assert create.index("contact_label_problem(") < create.index('or value')
