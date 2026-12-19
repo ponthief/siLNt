@@ -409,10 +409,20 @@ def test_accepting_closes_the_offer_and_cancels_the_other_proposals():
     assert "status=\"CANCELLED\"" in close and "delete_tango_offer(offer_id)" in close
 
 
-def test_withdrawing_is_the_owners_alone_and_frees_the_proposers():
+def test_withdrawing_is_the_owners_alone():
     body = _fn(VIEWS, "api_tango_offer_withdraw")
     assert "offer[\"user_id\"] != uid" in body
     assert "reason=OFFER_WITHDRAWN" in body
+
+
+def test_a_proposal_somebody_has_answered_cannot_be_withdrawn():
+    """2026-12-19: once a response is waiting, the maker's way out is to answer
+    it (declining is free), not to pull the advert out from under the taker."""
+    body = _fn(VIEWS, "api_tango_offer_withdraw")
+    assert "list_proposed_rounds_for_offer(oid)" in body
+    assert "HTTPStatus.CONFLICT" in body
+    # The refusal comes BEFORE anything is closed or cancelled.
+    assert body.index("list_proposed_rounds_for_offer(oid)") < body.index("_close_tango_offer(")
 
 
 def test_posting_is_bounded_and_checked():

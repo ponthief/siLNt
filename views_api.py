@@ -8192,13 +8192,24 @@ async def api_tango_offer_withdraw(
     """Take your own offer down. Proposals still waiting on it are cancelled,
     which frees their proposers' coins: they were asked for by an advert that
     no longer exists."""
-    from .crud import get_tango_offer
+    from .crud import get_tango_offer, list_proposed_rounds_for_offer
 
     uid = key_info.wallet.user
     offer = await get_tango_offer(oid)
     # Not yours reads as not there, like a round that is not yours.
     if not offer or offer["user_id"] != uid:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail=_OFFER_GONE)
+    # Once somebody has answered it the proposal is no longer the maker's to
+    # take back (2026-12-19: "we should remove the option of tango maker to
+    # withdraw once it's taken"). The taker's coins are locked against it, and
+    # a maker who could pull the offer would free them at will; the way out is
+    # to answer, and Decline on the round is free. A proposal nobody has
+    # answered still comes down.
+    if await list_proposed_rounds_for_offer(oid):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail="Somebody has responded to this proposal. Answer it first.",
+        )
     cancelled = await _close_tango_offer(oid, keep_round=None, reason=OFFER_WITHDRAWN)
     return {"withdrawn": True, "proposals_cancelled": cancelled}
 
@@ -8339,7 +8350,7 @@ async def api_admin_tango_offer_remove(
 ):
     """Take any offer down. What was waiting on it is cancelled, as on a
     withdrawal, so nobody's coins stay held against an advert that is gone."""
-    from .crud import get_tango_offer
+    from .crud import get_tango_offer, list_proposed_rounds_for_offer
 
     require_admin(key_info)
     if not await get_tango_offer(oid):
