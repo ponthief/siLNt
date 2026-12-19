@@ -385,7 +385,32 @@ async def api_wallets_retrieve(
     network: Optional[str] = Query(None),
     key_info: WalletTypeInfo = Depends(require_trusted_device),
 ) -> list[WalletAccount]:
-    return await get_silnt_wallets(key_info.wallet.user, network)
+    wallets = await get_silnt_wallets(key_info.wallet.user, network)
+    return await _with_in_tango(key_info.wallet.user, wallets)
+
+
+async def _with_in_tango(user_id: str, wallets: list) -> list:
+    """Fill `in_tango` on each wallet (2026-12-19: the Wallet screen showed the whole
+    balance while every coin was committed to a Tango).
+
+    Best-effort: a failed read leaves 0, which is what every client assumed before,
+    rather than turning the wallet list into an error.
+    """
+    from .helpers.tango import outpoint_key
+
+    try:
+        reserved = await get_reserved_tango_outpoints(user_id)
+        if not reserved:
+            return wallets
+        for w in wallets:
+            w.in_tango = sum(
+                int(u.amount)
+                for u in await get_utxos_for_wallet(w.id)
+                if u.utxo_state == "unspent" and outpoint_key(u.txid, u.vout) in reserved
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"in_tango not filled: {e}")
+    return wallets
 
 
 @silnt_api_router.get("/api/v1/wallet/{wallet_id}")
@@ -406,7 +431,8 @@ async def api_wallet_retrieve(
     authorise what it cannot see, so any route naming a resource takes
     `key_info` as a parameter and resolves the id through _get_owned_wallet.
     """
-    return await _get_owned_wallet(wallet_id, key_info)
+    wallet = await _get_owned_wallet(wallet_id, key_info)
+    return (await _with_in_tango(key_info.wallet.user, [wallet]))[0]
 
 
 @silnt_api_router.post("/api/v1/wallet", status_code=HTTPStatus.OK)

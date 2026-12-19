@@ -198,6 +198,11 @@ class WalletAccount(BaseModel):
     # 0 = never scanned (matches the DB column default in migrations.py). Was 1,
     # which made a freshly-created wallet report "scanned to block 1".
     last_scan_height: int = 0
+    # Sats of this wallet's unspent coins a live Tango is holding. Never stored:
+    # the list and retrieve routes fill it in (a stored figure would be a second
+    # truth about which coins are held). `balance` stays the whole of what is on
+    # the wallet; what is free to spend is balance - in_tango.
+    in_tango: int = 0
 
 
 class UTXORecord(BaseModel):

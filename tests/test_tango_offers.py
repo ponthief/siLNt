@@ -1061,3 +1061,13 @@ def test_plan_says_what_is_required_and_has_no_smaller_amount_to_offer():
     ):
         assert "smaller amount" not in src
         assert "Pick more" not in src
+
+
+def test_the_wallet_list_says_what_a_tango_is_holding():
+    """2026-12-19: the Wallet card showed the whole balance while every coin was in a
+    Tango. `in_tango` is filled by the routes, never stored, and `balance` is untouched."""
+    assert "_with_in_tango(" in _fn(VIEWS, "api_wallets_retrieve")
+    assert "_with_in_tango(" in _fn(VIEWS, "api_wallet_retrieve")
+    body = _fn(VIEWS, "_with_in_tango")
+    assert "get_reserved_tango_outpoints(" in body and 'u.utxo_state == "unspent"' in body
+    assert "in_tango: int = 0" in (ROOT / "models.py").read_text()
